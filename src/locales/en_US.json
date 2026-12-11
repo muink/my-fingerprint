@@ -93,7 +93,9 @@
       "loading": "Loading...",
       "supported": "Supported Fonts",
       "allow-block": "Allowed / Blocked",
-      "search": "Search font..."
+      "search": "Search font...",
+      "preset": "Preserved font list preset",
+      "preset-tip": "Applying a preset replaces the current keep list. Font names are retained as a target-OS profile, even when they are not installed locally."
     }
   },
   "type": {
