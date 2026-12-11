@@ -15,6 +15,13 @@ export type GpuInfoOption = GpuInfo & {
   title: I18nString
 }
 
+export type FontPreset = {
+  key: string
+  title: I18nString
+  fonts: string[]
+  extends?: string
+}
+
 export const LocalApi = {
   timezone: async () => {
     const url = chrome.runtime.getURL('settings/timezone.json')
@@ -39,6 +46,7 @@ export const LocalApi = {
     return appFetchJson(url)
       .then(v => v as {
         default: string[]
+        presets: FontPreset[]
         all: string[]
       });
   }

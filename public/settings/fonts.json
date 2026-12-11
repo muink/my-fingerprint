@@ -27,6 +27,81 @@
     "Times New Roman",
     "Verdana"
   ],
+  "presets": [
+    {
+      "key": "Windows Base",
+      "title": "Windows Base",
+      "fonts": [
+        "Arial", "Calibri", "Candara", "Corbel", "Franklin Gothic",
+        "Segoe UI", "Tahoma", "Trebuchet MS", "Verdana", "Cambria",
+        "Constantia", "Georgia", "Palatino Linotype", "Times New Roman",
+        "Consolas", "Courier New", "Lucida Console", "Comic Sans MS",
+        "Impact", "Lucida Sans Unicode", "Microsoft Sans Serif", "Symbol",
+        "Webdings", "Wingdings"
+      ]
+    },
+    {
+      "key": "Windows 11",
+      "title": "Windows 11",
+      "extends": "Windows Base",
+      "fonts": [
+        "Segoe UI Variable", "Segoe UI Historic", "Segoe UI Symbol",
+        "Segoe UI Emoji", "Segoe MDL2 Assets", "Bahnschrift", "Sitka",
+        "Cascadia Code", "Cascadia Mono", "Malgun Gothic", "Yu Gothic",
+        "Microsoft YaHei", "SimSun"
+      ]
+    },
+    {
+      "key": "macOS Base",
+      "title": "macOS Base",
+      "fonts": [
+        "Arial", "Arial Black", "Arial Narrow", "Arial Rounded MT Bold",
+        "Futura", "Geneva", "Gill Sans", "Helvetica", "Helvetica Neue",
+        "Lucida Grande", "Optima", "Tahoma", "Trebuchet MS", "Verdana",
+        "American Typewriter", "Baskerville", "Big Caslon", "Cochin",
+        "Copperplate", "Didot", "Georgia", "Hoefler Text", "Palatino",
+        "Times", "Times New Roman", "Andale Mono", "Courier", "Courier New",
+        "Monaco", "Apple Chancery", "Brush Script MT", "Chalkduster",
+        "Comic Sans MS", "Impact", "Herculanum", "Marker Felt", "Papyrus",
+        "Zapfino", "Apple Symbols", "Symbol", "Webdings", "Wingdings",
+        "Zapf Dingbats", "Hiragino Kaku Gothic ProN", "Hiragino Mincho ProN",
+        "AppleGothic", "STHeiti", "STKaiti", "STSong", "STFangsong"
+      ]
+    },
+    {
+      "key": "macOS 14",
+      "title": "macOS 14",
+      "extends": "macOS Base",
+      "fonts": [
+        "SF Pro", "SF Compact", "SF Mono", "New York", "PingFang SC",
+        "PingFang TC", "PingFang HK", "Heiti SC", "Heiti TC", "Hiragino Sans",
+        "Apple SD Gothic Neo", "Avenir", "Avenir Next", "Charter",
+        "DIN Alternate", "DIN Condensed", "Menlo", "PT Sans", "PT Serif",
+        "PT Mono", "Apple Color Emoji"
+      ]
+    },
+    {
+      "key": "Linux Base",
+      "title": "Linux Base",
+      "fonts": [
+        "Arial", "DejaVu Sans", "DejaVu Sans Mono", "DejaVu Serif",
+        "Liberation Mono", "Liberation Sans", "Liberation Serif",
+        "Noto Color Emoji", "Noto Mono", "Noto Sans", "Noto Sans Mono",
+        "Noto Serif", "Ubuntu", "Ubuntu Condensed", "Ubuntu Mono",
+        "Ubuntu Light", "Ubuntu Thin"
+      ]
+    },
+    {
+      "key": "Ubuntu 24",
+      "title": "Ubuntu 24",
+      "extends": "Linux Base",
+      "fonts": [
+        "Cantarell", "Noto Sans CJK SC", "Noto Sans TC", "Noto Sans JP",
+        "Noto Sans KR", "Noto Serif CJK SC", "Noto Serif CJK TC",
+        "Noto Serif CJK JP", "Noto Serif CJK KR"
+      ]
+    }
+  ],
   "all": [
     "Andale Mono",
     "Arial",

@@ -5,6 +5,7 @@ import { createHookContext } from "@/utils/context";
 import { useAsyncValue } from "@/utils/hooks";
 import { useEffect } from "react";
 import { useShallow } from "zustand/shallow";
+import type { FontPreset } from "@/api/local";
 
 async function filterSupportedFonts(fonts: string[]): Promise<string[]> {
   const supported: string[] = [];
@@ -40,6 +41,33 @@ async function filterSupportedFonts(fonts: string[]): Promise<string[]> {
 
   return supported;
 }
+
+/**
+ * Resolve preset inheritance and keep font names unique (case-insensitively).
+ */
+const resolveFontPreset = (key: string, presets: FontPreset[]): string[] => {
+  const presetMap = new Map(presets.map((preset) => [preset.key, preset]));
+  const visited = new Set<string>();
+  const fontNames = new Set<string>();
+  const result: string[] = [];
+
+  const append = (preset?: FontPreset) => {
+    if (!preset || visited.has(preset.key)) return;
+    visited.add(preset.key);
+
+    if (preset.extends) append(presetMap.get(preset.extends));
+
+    for (const font of preset.fonts) {
+      const key = font.toLowerCase();
+      if (fontNames.has(key)) continue;
+      fontNames.add(key);
+      result.push(font);
+    }
+  };
+
+  append(presetMap.get(key));
+  return result;
+};
 
 export const {
   Provider: FontGroupProvider,
@@ -88,6 +116,14 @@ export const {
     }
   }, [fontsSet, action?.allowlist?.length])
 
+  const applyFontPreset = (key: string) => {
+    if (!action || !fontsSet?.presets) return;
+    const list = resolveFontPreset(key, fontsSet.presets);
+    if (!list.length) return;
+    action.allowlist = list;
+    saveConfig();
+  }
+
   const allowFont = (f: string) => {
     if (!action) return;
     if (!action.allowlist.includes(f)) {
@@ -120,6 +156,7 @@ export const {
     isRandom,
     allowFont,
     blockFont,
+    applyFontPreset,
     resetAllowlist,
   }
 })

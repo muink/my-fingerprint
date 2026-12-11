@@ -1,6 +1,6 @@
 import { HookType } from '@/types/enum';
 import { debounce } from "@/utils/timer";
-import { AutoComplete, AutoCompleteProps, Button, Divider, Space, Spin, Tag } from "antd";
+import { AutoComplete, AutoCompleteProps, Button, Divider, Select, Space, Spin, Tag } from "antd";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CheckOutlined,
@@ -13,6 +13,7 @@ import { HookModeProvider } from "../context";
 import { HookModeSelector } from "../ui";
 import { cn } from '@/utils/style';
 import { selectStatusDotStyles as dotStyles } from "../styles"
+import { useI18n } from "@/utils/hooks"
 
 const baseTypes = [HookType.default, HookType.page, HookType.browser, HookType.domain, HookType.global, HookType.value]
 
@@ -50,8 +51,9 @@ const FontInfo = () => {
   const { t } = useTranslation()
   const { action, supportedFonts, isSupportedFontsPending, isCustom } = useFontGroup()
 
-  const allowSize = action?.allowlist.length ?? 0
-  const blockSize = (supportedFonts?.length ?? 0) - allowSize
+  const allowSet = new Set(action?.allowlist.map((font) => font.toLowerCase()) ?? [])
+  const allowSize = supportedFonts?.filter((font) => allowSet.has(font.toLowerCase())).length ?? 0
+  const blockSize = Math.max((supportedFonts?.length ?? 0) - allowSize, 0)
 
   return isSupportedFontsPending ? (
     <div>{t('label.font.loading')}</div>
@@ -71,8 +73,8 @@ const FontInfo = () => {
 }
 
 const FontList = () => {
-  const { t } = useTranslation()
-  const { action, blockFont, resetAllowlist } = useFontGroup()
+  const { t, asLang } = useI18n()
+  const { action, fonts, blockFont, resetAllowlist, applyFontPreset } = useFontGroup()
   const [isReset, setIsReset] = useState(false)
 
   const doReset = async () => {
@@ -81,8 +83,16 @@ const FontList = () => {
     setTimeout(() => setIsReset(false), 1500)
   }
 
-  return <div className="h-36 overflow-auto">
-    <div className="h-full flex flex-wrap gap-1 content-start text-xs">
+  return <>
+    <Select<string>
+      className="w-full mb-2"
+      placeholder={t('label.font.preset')}
+      value={undefined}
+      options={(fonts?.presets ?? []).map(({ key, title }) => ({ value: key, label: asLang(title) }))}
+      onChange={applyFontPreset}
+    />
+    <div className="h-36 overflow-auto">
+      <div className="h-full flex flex-wrap gap-1 content-start text-xs">
       {isReset ? (
         <Tag className="mx-0 px-2 py-0.5 rounded-xl bg-default-200"><CheckOutlined /></Tag>
       ) : (
@@ -91,8 +101,9 @@ const FontList = () => {
       {action?.allowlist.map((v) => (
         <Tag key={v} className="mx-0 px-2 py-0.5 rounded-xl" closeIcon onClose={() => blockFont(v)}>{v}</Tag>
       ))}
+      </div>
     </div>
-  </div>
+  </>
 }
 
 const FontInput = () => {
