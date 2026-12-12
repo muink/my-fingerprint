@@ -810,7 +810,7 @@ export const hookTasks: HookTask[] = [
         const emptyWoff2Base64 = "d09GMgABAAAAAAHIAAoAAAAABMgAAAF+AAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAAgjoKKD4LBAABNgIkAwQEIAWDLQckGyYEyJ4D7uwQQ3N4OR5Z/PGykGuzrywentba+zO7i5hUmqYrAa80ukkJJqFeDogm8lq16e084xHyQPVmeRwWBa6ldRerIkxchEkypz4kSxb69DdfG+djAr3zQFMcCzsPpA0453kCCS2u8+wv/kIfEP/ubBxLY3mlJZaWl5LjdUERJ7hWkl4SXPF6fFmKNpIqYy568aztyYm+dUioGeLH/RGQRxFmARkZkwCWCYFJilEkSVDX/g8IiIq7LUBCQivaAQVIRdFRdhU79Mj2+WZv80ezAALB323v1vhv7SjA6+XL4ZqOYjE10SqB4JBmnChQcwIAANHFgWpIz9/a6VGA0I4ASaVdgGyCCqDQbgFAaVoKoNJukxBFmzBorCDptA+yVW9QGPQBpYafXRmM/ALk+5P/XxmtROUSh17AFQ8jRblUkaY1T5vGCysmHNLi7ORhNtl6COam856OWg2TfoiFPAFWYXN6u92b3dxtnZ3SnBqvtwwvvd0EdYPCizhEBAAA";
         const emptyWoff2 = base64ToUint8Array(emptyWoff2Base64)
         for (const v of blocklist) {
-          win.document.fonts.add(new FontFace(v, emptyWoff2, { unicodeRange: "U+0" }))
+          win.document.fonts.add(new FontFace(v, emptyWoff2))
         }
 
         const ffs = new Set<FontFace>()
@@ -861,7 +861,7 @@ export const hookTasks: HookTask[] = [
       }
 
       /* Canvas 2d */
-      if (worker) {
+      if (worker || win) {
         const fontSymbol = Symbol('font');
 
         function parseFontString(fontStr: string) {
@@ -881,8 +881,8 @@ export const hookTasks: HookTask[] = [
         }
 
         [
-          worker.OffscreenCanvasRenderingContext2D,
-          // win?.CanvasRenderingContext2D,
+          worker?.OffscreenCanvasRenderingContext2D,
+          win?.CanvasRenderingContext2D,
         ].forEach((intf) => {
           if (!intf) return;
 
