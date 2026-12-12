@@ -55,8 +55,6 @@ const resolveFontPreset = (key: string, presets: FontPreset[]): string[] => {
     if (!preset || visited.has(preset.key)) return;
     visited.add(preset.key);
 
-    if (preset.extends) append(presetMap.get(preset.extends));
-
     for (const font of preset.fonts) {
       const key = font.toLowerCase();
       if (fontNames.has(key)) continue;

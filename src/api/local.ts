@@ -19,7 +19,6 @@ export type FontPreset = {
   key: string
   title: I18nString
   fonts: string[]
-  extends?: string
 }
 
 export const LocalApi = {
