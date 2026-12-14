@@ -783,7 +783,7 @@ export const hookTasks: HookTask[] = [
    * 字体策略
    */
   {
-    onEnable: ({ win, worker, conf, useHookMode, useProxy, useSetterProxy, useGetterProxy }) => {
+    onEnable: ({ win, worker, conf, useHookMode, useProxy, useSetterProxy, useGetterProxy, newProxy }) => {
       const option = useHookMode(conf.fp.other.font)
       if (option.isDefault) return;
 
@@ -804,6 +804,498 @@ export const hookTasks: HookTask[] = [
       }
 
       const blocklist = action.supported.filter(v => !allowSet.has(v.toLowerCase()));
+
+      /* DOM font metrics */
+      if (win?.CSSStyleDeclaration) {
+        const genericFamilies = new Set([
+          'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy',
+          'system-ui', 'ui-serif', 'ui-sans-serif', 'ui-monospace',
+          'ui-rounded', 'math', 'emoji', 'fangsong',
+        ]);
+        const cssWideKeywords = new Set([
+          'inherit', 'initial', 'unset', 'revert', 'revert-layer',
+        ]);
+
+        function splitFontFamilies(value: string) {
+          const families: string[] = [];
+          let start = 0;
+          let quote = '';
+          let escaped = false;
+
+          for (let i = 0; i < value.length; i++) {
+            const char = value[i];
+
+            if (escaped) {
+              escaped = false;
+              continue;
+            }
+            if (char === '\\') {
+              escaped = true;
+              continue;
+            }
+            if (quote) {
+              if (char === quote) quote = '';
+              continue;
+            }
+            if (char === '"' || char === "'") {
+              quote = char;
+            } else if (char === ',') {
+              families.push(value.slice(start, i).trim());
+              start = i + 1;
+            }
+          }
+
+          families.push(value.slice(start).trim());
+          return families;
+        }
+
+        function filterFontFamilies(value: string) {
+          const trimmed = value.trim();
+          if (!trimmed || cssWideKeywords.has(trimmed.toLowerCase())) {
+            return value;
+          }
+
+          const families = splitFontFamilies(value);
+          const filtered = families.filter((family) => {
+            if (!family) return false;
+
+            // Keep CSS variables intact; their value is resolved by the browser.
+            if (/^var\(/i.test(family)) return true;
+
+            const name = family
+              .replace(/^(['"])(.*)\1$/, '$2')
+              .trim()
+              .toLowerCase();
+
+            return genericFamilies.has(name) || allowSet.has(name);
+          });
+
+          const result = filtered.length > 0 ? filtered.join(', ') : 'sans-serif';
+          if (result !== value) notify('strong.fonts');
+          return result;
+        }
+
+        const styleProto = win.CSSStyleDeclaration.prototype;
+
+        useProxy(styleProto, 'setProperty', {
+          apply(target, thisArg: CSSStyleDeclaration, args: Parameters<CSSStyleDeclaration['setProperty']>) {
+            const property = typeof args[0] === 'string' ? args[0].toLowerCase() : '';
+            const value = args[1];
+
+            if (property === 'font-family' && typeof value === 'string') {
+              args[1] = filterFontFamilies(value);
+            }
+
+            const result = Reflect.apply(target, thisArg, args);
+
+            if (property === 'font' && typeof thisArg.fontFamily === 'string') {
+              thisArg.fontFamily = filterFontFamilies(thisArg.fontFamily);
+            }
+
+            return result;
+          }
+        });
+
+        /*
+         * CSSStyleDeclaration exposes fontFamily/font as named properties in Chromium.
+         * They are not ordinary own accessors, so useSetterProxy() cannot hook them.
+         * Wrap the style getter and proxy the returned declaration instead.
+         */
+        const styleCache = new WeakMap<CSSStyleDeclaration, CSSStyleDeclaration>();
+        const styleTargets = new WeakMap<object, CSSStyleDeclaration>();
+
+        const wrapStyle = (style: CSSStyleDeclaration): CSSStyleDeclaration => {
+          const cached = styleCache.get(style);
+          if (cached) return cached;
+
+          const methods = new Map<PropertyKey, Function>();
+          let proxy: CSSStyleDeclaration;
+
+          proxy = newProxy(style, {
+            get(target, property) {
+              const value = Reflect.get(target, property, target);
+              if (typeof value !== 'function' || property === 'constructor') {
+                return value;
+              }
+
+              const cachedMethod = methods.get(property);
+              if (cachedMethod) return cachedMethod;
+
+              const method = newProxy(value, {
+                apply(fn, thisArg, args) {
+                  const receiver =
+                    thisArg != null &&
+                    (typeof thisArg === 'object' || typeof thisArg === 'function')
+                      ? styleTargets.get(thisArg) ?? thisArg
+                      : thisArg;
+
+                  return Reflect.apply(fn, receiver, args);
+                }
+              });
+              methods.set(property, method);
+              return method;
+            },
+
+            set(target, property, value) {
+              const result = Reflect.set(target, property, value, target);
+              if (
+                result &&
+                (property === 'fontFamily' || property === 'font' || property === 'cssText')
+              ) {
+                const current = target.fontFamily;
+                if (current) {
+                  const filtered = filterFontFamilies(current);
+                  if (filtered !== current) {
+                    target.setProperty('font-family', filtered);
+                  }
+                }
+              }
+              return result;
+            }
+          });
+
+          styleCache.set(style, proxy);
+          styleTargets.set(proxy, style);
+          return proxy;
+        };
+
+        const filterStyleDeclaration = (style: CSSStyleDeclaration) => {
+          const current = style.getPropertyValue('font-family');
+          if (!current) return;
+
+          const filtered = filterFontFamilies(current);
+          if (filtered !== current) {
+            style.setProperty(
+              'font-family',
+              filtered,
+              style.getPropertyPriority('font-family')
+            );
+          }
+        };
+
+        const wrapStyleDescriptor = (proto: object) => {
+          const descriptor = Object.getOwnPropertyDescriptor(proto, 'style');
+          if (!descriptor?.get || !descriptor.configurable) return;
+
+          const wrappedDescriptor: PropertyDescriptor = {
+            ...descriptor,
+            get: newProxy(descriptor.get, {
+              apply(target, thisArg, args) {
+                const style = Reflect.apply(target, thisArg, args) as CSSStyleDeclaration;
+                return style ? wrapStyle(style) : style;
+              }
+            }),
+          };
+
+          // Keep the native setter, but filter immediately after replacing the declaration.
+          if (descriptor.set) {
+            wrappedDescriptor.set = newProxy(descriptor.set, {
+              apply(target, thisArg, args) {
+                const result = Reflect.apply(target, thisArg, args);
+                const style = Reflect.apply(descriptor.get!, thisArg, []) as CSSStyleDeclaration;
+                if (style) filterStyleDeclaration(wrapStyle(style));
+                return result;
+              }
+            });
+          }
+
+          Object.defineProperty(proto, 'style', wrappedDescriptor);
+        };
+
+        const stylePrototypes = [
+          win.HTMLElement?.prototype,
+          win.SVGElement?.prototype,
+          (win as any).MathMLElement?.prototype,
+        ].filter((proto): proto is object => !!proto);
+
+        for (const proto of stylePrototypes) {
+          wrapStyleDescriptor(proto);
+        }
+
+        /*
+         * CSS rule declarations use their own style getters. Do not wrap
+         * CSSFontFaceRule: its font-family names a web-font face, not a
+         * requested system font.
+         */
+        const ruleStylePrototypes = [
+          (win as any).CSSStyleRule?.prototype,
+          (win as any).CSSKeyframeRule?.prototype,
+          (win as any).CSSPageRule?.prototype,
+          (win as any).CSSMarginRule?.prototype,
+        ].filter((proto): proto is object => !!proto);
+
+        for (const proto of ruleStylePrototypes) {
+          wrapStyleDescriptor(proto);
+        }
+
+        const filterStyleElement = (element: HTMLStyleElement) => {
+          try {
+            const sheet = element.sheet;
+            if (sheet) filterStyleSheet(sheet);
+          } catch { }
+        };
+
+        const findStyleElement = (node: Node | null): HTMLStyleElement | null => {
+          let current = node;
+          while (current) {
+            if (
+              current.nodeType === 1 &&
+              (current as Element).localName === 'style'
+            ) {
+              return current as HTMLStyleElement;
+            }
+            current = current.parentNode;
+          }
+          return null;
+        };
+
+        const filterStyleOwner = (node: Node | null) => {
+          const owner = findStyleElement(node);
+          if (owner) filterStyleElement(owner);
+        };
+
+        const filterStyleTree = (node: Node | null) => {
+          if (!node) return;
+
+          if (node.nodeType === 1) {
+            const element = node as Element;
+            if (element.localName === 'style') {
+              filterStyleElement(element as HTMLStyleElement);
+            }
+            for (const style of Array.from(element.querySelectorAll('style'))) {
+              filterStyleElement(style as HTMLStyleElement);
+            }
+            return;
+          }
+
+          if (node.nodeType === 9 || node.nodeType === 11) {
+            const root = node as Document | DocumentFragment;
+            for (const style of Array.from(root.querySelectorAll('style'))) {
+              filterStyleElement(style as HTMLStyleElement);
+            }
+            return;
+          }
+
+          filterStyleOwner(node);
+        };
+
+        const collectStyleElements = (node: any): HTMLStyleElement[] => {
+          if (!node || typeof node !== 'object') return [];
+
+          const styles: HTMLStyleElement[] = [];
+          if (node.nodeType === 1 && node.localName === 'style') {
+            styles.push(node as HTMLStyleElement);
+          }
+          if (typeof node.querySelectorAll === 'function') {
+            styles.push(...Array.from(node.querySelectorAll('style')) as HTMLStyleElement[]);
+          }
+          return styles;
+        };
+
+        function filterRule(rule: CSSRule): void {
+          const FontFaceRule = (win as any).CSSFontFaceRule;
+          if (FontFaceRule && rule instanceof FontFaceRule) return;
+
+          const style = (rule as any).style as CSSStyleDeclaration | undefined;
+          if (style && typeof style.getPropertyValue === 'function') {
+            filterStyleDeclaration(wrapStyle(style));
+          }
+
+          const nestedRules = (rule as any).cssRules as CSSRuleList | undefined;
+          if (nestedRules) {
+            for (let i = 0; i < nestedRules.length; i++) {
+              filterRule(nestedRules[i]);
+            }
+          }
+
+          const importedSheet = (rule as any).styleSheet as CSSStyleSheet | null;
+          if (importedSheet) filterStyleSheet(importedSheet);
+        }
+
+        function filterStyleSheet(sheet: CSSStyleSheet): void {
+          try {
+            const rules = sheet.cssRules;
+            for (let i = 0; i < rules.length; i++) {
+              filterRule(rules[i]);
+            }
+          } catch {
+            // Cross-origin stylesheets can expose a sheet but deny cssRules access.
+          }
+        }
+
+        const filterElementStyle = (element: Element) => {
+          const style = (element as any).style as CSSStyleDeclaration | undefined;
+          if (style) filterStyleDeclaration(style);
+        };
+
+        // CSSStyleSheet and CSSGroupingRule parse declarations without calling setProperty().
+        const insertRuleHandler = {
+          apply(target: Function, thisArg: any, args: any[]) {
+            const index = Reflect.apply(target, thisArg, args) as number;
+            try {
+              const rule = thisArg.cssRules?.[index] as CSSRule | undefined;
+              if (rule) filterRule(rule);
+            } catch { }
+            return index;
+          }
+        };
+
+        const styleSheetPrototype = (win as any).CSSStyleSheet?.prototype;
+        if (styleSheetPrototype) {
+          useProxy(styleSheetPrototype, 'insertRule', insertRuleHandler);
+          useProxy(styleSheetPrototype, 'replaceSync', {
+            apply(target: Function, thisArg: CSSStyleSheet, args: any[]) {
+              const result = Reflect.apply(target, thisArg, args);
+              filterStyleSheet(thisArg);
+              return result;
+            }
+          });
+          useProxy(styleSheetPrototype, 'replace', {
+            apply(target: Function, thisArg: CSSStyleSheet, args: any[]) {
+              const promise = Reflect.apply(target, thisArg, args) as Promise<CSSStyleSheet>;
+              return promise.then((sheet) => {
+                filterStyleSheet(sheet);
+                return sheet;
+              });
+            }
+          });
+        }
+
+        const groupingRulePrototype = (win as any).CSSGroupingRule?.prototype;
+        if (groupingRulePrototype) {
+          useProxy(groupingRulePrototype, 'insertRule', insertRuleHandler);
+        }
+
+        // CSS text in a connected <style> element is parsed into a stylesheet immediately.
+        useSetterProxy(win.Node.prototype, ['textContent', 'nodeValue'], {
+          apply(target, thisArg, args) {
+            const result = Reflect.apply(target, thisArg, args);
+            filterStyleOwner(thisArg as Node);
+            return result;
+          }
+        });
+
+        useSetterProxy(win.Element.prototype, 'innerHTML', {
+          apply(target, thisArg, args) {
+            const result = Reflect.apply(target, thisArg, args);
+            filterStyleTree(thisArg as Node);
+            return result;
+          }
+        });
+
+        const characterDataPrototype = (win as any).CharacterData?.prototype;
+        if (characterDataPrototype) {
+          useSetterProxy(characterDataPrototype, 'data', {
+            apply(target, thisArg, args) {
+              const result = Reflect.apply(target, thisArg, args);
+              filterStyleOwner(thisArg as Node);
+              return result;
+            }
+          });
+          useProxy(characterDataPrototype, [
+            'appendData', 'deleteData', 'insertData', 'replaceData',
+          ], {
+            apply(target, thisArg, args) {
+              const result = Reflect.apply(target, thisArg, args);
+              filterStyleOwner(thisArg as Node);
+              return result;
+            }
+          });
+        }
+
+        // Capture style elements before insertion because DocumentFragments are emptied by insertion.
+        const nodeInsertionHandler = {
+          apply(target: Function, thisArg: Node, args: any[]) {
+            const styles = collectStyleElements(args[0]);
+            const result = Reflect.apply(target, thisArg, args);
+            filterStyleOwner(thisArg);
+            for (const style of styles) filterStyleElement(style);
+            return result;
+          }
+        };
+
+        useProxy(win.Node.prototype, [
+          'appendChild', 'insertBefore', 'replaceChild',
+        ], nodeInsertionHandler);
+
+        const parentNodeHandler = {
+          apply(target: Function, thisArg: Node, args: any[]) {
+            const styles = args.flatMap((value) => collectStyleElements(value));
+            const result = Reflect.apply(target, thisArg, args);
+            filterStyleOwner(thisArg);
+            for (const style of styles) filterStyleElement(style);
+            return result;
+          }
+        };
+
+        const parentNodePrototypes = [
+          win.Element?.prototype,
+          win.Document?.prototype,
+          win.DocumentFragment?.prototype,
+        ].filter((proto) => proto != null);
+
+        for (const proto of parentNodePrototypes) {
+          useProxy(proto, ['append', 'prepend', 'replaceChildren'], parentNodeHandler);
+        }
+
+        const adjacentContentHandler = {
+          apply(target: Function, thisArg: Element, args: any[]) {
+            const result = Reflect.apply(target, thisArg, args);
+            filterStyleOwner(thisArg);
+
+            if (typeof args[0] === 'string') {
+              const position = args[0].toLowerCase();
+              const root = position === 'beforebegin' || position === 'afterend'
+                ? thisArg.parentNode
+                : thisArg;
+              filterStyleTree(root);
+            }
+
+            return result;
+          }
+        };
+
+        useProxy(win.Element.prototype, [
+          'insertAdjacentHTML', 'insertAdjacentText',
+        ], adjacentContentHandler);
+
+        if (typeof (win.Range.prototype as any).insertNode === 'function') {
+          useProxy(win.Range.prototype, 'insertNode', {
+            apply(target: Function, thisArg: Range, args: any[]) {
+              const styles = collectStyleElements(args[0]);
+              const result = Reflect.apply(target, thisArg, args);
+              filterStyleOwner(thisArg.commonAncestorContainer);
+              for (const style of styles) filterStyleElement(style);
+              return result;
+            }
+          });
+        }
+
+        // setAttribute() writes the style attribute directly, bypassing style setters.
+        useProxy(win.Element.prototype, 'setAttribute', {
+          apply(target, thisArg: Element, args) {
+            const result = Reflect.apply(target, thisArg, args);
+            if (typeof args[0] === 'string' && args[0].toLowerCase() === 'style') {
+              filterElementStyle(thisArg);
+            }
+            return result;
+          }
+        });
+
+        useProxy(win.Element.prototype, 'setAttributeNS', {
+          apply(target, thisArg: Element, args) {
+            const result = Reflect.apply(target, thisArg, args);
+            if (
+              args[0] == null &&
+              typeof args[1] === 'string' &&
+              args[1].toLowerCase() === 'style'
+            ) {
+              filterElementStyle(thisArg);
+            }
+            return result;
+          }
+        });
+      }
 
       /* FontFaceSet */
       if (win) {
