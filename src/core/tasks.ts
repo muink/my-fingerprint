@@ -808,6 +808,7 @@ export const hookTasks: HookTask[] = [
 
       const blocklist = action.supported.filter(v => !allowSet.has(v.toLowerCase()));
 
+      // Keep each font-detection surface isolated so browser-specific fixes remain testable.
       installFontCss(this, allowSet);
       installFontFaceSet(this, blocklist);
       installFontFace(this, allowSet);

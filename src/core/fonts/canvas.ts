@@ -2,9 +2,12 @@ import { notify } from '../utils';
 
 import type { FingerprintContext } from '../core';
 
-/** installFontCanvas */
+/**
+ * Filter Canvas 2D and OffscreenCanvas font assignments while preserving the page-visible value.
+ * The original string is stored per context so reads do not reveal the sanitized fallback.
+ */
 export function installFontCanvas(ctx: FingerprintContext, allowSet: Set<string>) {
-  const { win, worker, useProxy, useSetterProxy, useGetterProxy } = ctx;
+  const { win, worker, useSetterProxy, useGetterProxy } = ctx;
   /* Canvas 2d */
   if (worker || win) {
     const fontSymbol = Symbol('font');

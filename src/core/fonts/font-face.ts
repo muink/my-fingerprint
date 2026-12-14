@@ -1,9 +1,12 @@
 import { notify } from '../utils';
 import type { FingerprintContext } from '../core';
 
-/** installFontFace */
+/**
+ * Intercept FontFace construction and replace disallowed local() sources with local("").
+ * Embedded/data sources are left unchanged because they do not query installed system fonts.
+ */
 export function installFontFace(ctx: FingerprintContext, allowSet: Set<string>) {
-  const { win, worker, useProxy, useSetterProxy, useGetterProxy } = ctx;
+  const { win, useProxy } = ctx;
   /* FontFace */
   if (win) {
     useProxy(win, 'FontFace', {

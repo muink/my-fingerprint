@@ -2,9 +2,12 @@ import { notify } from '../utils';
 
 import type { FingerprintContext } from '../core';
 
-/** installFontCss */
+/**
+ * Filter system-font family names at CSS declaration, CSSOM and DOM insertion boundaries.
+ * Stylesheet traversal also covers linked sheets, constructed sheets and open ShadowRoots.
+ */
 export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>) {
-  const { win, worker, useProxy, useSetterProxy, useGetterProxy } = ctx;
+  const { win, newProxy, useProxy, useSetterProxy, useGetterProxy } = ctx;
   /* DOM font metrics */
   if (win?.CSSStyleDeclaration) {
     const genericFamilies = new Set([
