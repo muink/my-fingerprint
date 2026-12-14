@@ -787,7 +787,8 @@ export const hookTasks: HookTask[] = [
    * 字体策略
    */
   {
-    onEnable: ({ win, worker, conf, useHookMode, useProxy, useSetterProxy, useGetterProxy, newProxy }) => {
+    onEnable: (ctx) => {
+      const { conf, useHookMode } = ctx;
       const option = useHookMode(conf.fp.other.font)
       if (option.isDefault) return;
 
@@ -809,10 +810,10 @@ export const hookTasks: HookTask[] = [
       const blocklist = action.supported.filter(v => !allowSet.has(v.toLowerCase()));
 
       // Keep each font-detection surface isolated so browser-specific fixes remain testable.
-      installFontCss(this, allowSet);
-      installFontFaceSet(this, blocklist);
-      installFontFace(this, allowSet);
-      installFontCanvas(this, allowSet);
+      installFontCss(ctx, allowSet);
+      installFontFaceSet(ctx, blocklist);
+      installFontFace(ctx, allowSet);
+      installFontCanvas(ctx, allowSet);
     }
   },
 
