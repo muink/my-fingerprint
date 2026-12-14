@@ -1054,6 +1054,8 @@ export const hookTasks: HookTask[] = [
           if (owner) filterStyleElement(owner);
         };
 
+        let scanShadowRoots: ((node: Node) => void) | undefined;
+
         const filterStyleTree = (node: Node | null) => {
           if (!node) return;
 
@@ -1065,18 +1067,17 @@ export const hookTasks: HookTask[] = [
             for (const style of Array.from(element.querySelectorAll('style'))) {
               filterStyleElement(style as HTMLStyleElement);
             }
-            return;
-          }
-
-          if (node.nodeType === 9 || node.nodeType === 11) {
+          } else if (node.nodeType === 9 || node.nodeType === 11) {
             const root = node as Document | DocumentFragment;
             for (const style of Array.from(root.querySelectorAll('style'))) {
               filterStyleElement(style as HTMLStyleElement);
             }
-            return;
+          } else {
+            filterStyleOwner(node);
           }
 
-          filterStyleOwner(node);
+          // querySelectorAll() does not cross Shadow DOM boundaries.
+          scanShadowRoots?.(node);
         };
 
         const collectStyleElements = (node: any): HTMLStyleElement[] => {
@@ -1216,18 +1217,19 @@ export const hookTasks: HookTask[] = [
           }
         };
 
-        // Scan stylesheets that were already present when the font hook started.
-        processStyleSources(win.document);
-        for (const sheet of Array.from(win.document.styleSheets)) {
-          filterStyleSheet(sheet);
-        }
+        const styleMutationObserverOptions: MutationObserverInit = {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['href', 'rel'],
+        };
 
-        // Observe dynamically inserted links and changes to their href/rel attributes.
-        const styleSourceObserver = new win.MutationObserver((mutations) => {
+        const handleStyleMutations = (mutations: MutationRecord[]) => {
           for (const mutation of mutations) {
             if (mutation.type === 'childList') {
               for (const node of Array.from(mutation.addedNodes)) {
                 processStyleSources(node);
+                scanShadowRoots?.(node);
               }
             } else if (
               mutation.type === 'attributes' &&
@@ -1237,14 +1239,49 @@ export const hookTasks: HookTask[] = [
               observeStyleLink(mutation.target as HTMLLinkElement);
             }
           }
-        });
+        };
 
-        styleSourceObserver.observe(win.document, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['href', 'rel'],
-        });
+        const observedShadowRoots = new WeakSet<ShadowRoot>();
+
+        const observeShadowRoot = (root: ShadowRoot) => {
+          if (observedShadowRoots.has(root)) return;
+          observedShadowRoots.add(root);
+
+          processStyleSources(root);
+
+          const observer = new win.MutationObserver(handleStyleMutations);
+          observer.observe(root, styleMutationObserverOptions);
+
+          scanShadowRoots?.(root);
+        };
+
+        scanShadowRoots = (node: Node) => {
+          const elements: Element[] = [];
+
+          if (node.nodeType === 1) {
+            elements.push(node as Element);
+          }
+
+          if ('querySelectorAll' in node && typeof (node as ParentNode).querySelectorAll === 'function') {
+            elements.push(...Array.from((node as ParentNode).querySelectorAll('*')));
+          }
+
+          for (const element of elements) {
+            const root = element.shadowRoot;
+            if (root) observeShadowRoot(root);
+          }
+        };
+
+        // Scan existing document stylesheets and any open ShadowRoots already present.
+        processStyleSources(win.document);
+        for (const sheet of Array.from(win.document.styleSheets)) {
+          filterStyleSheet(sheet);
+        }
+        scanShadowRoots(win.document);
+
+        // Observe dynamically inserted document styles and links.
+        const styleSourceObserver = new win.MutationObserver(handleStyleMutations);
+        styleSourceObserver.observe(win.document, styleMutationObserverOptions);
 
         // A MutationObserver runs asynchronously and can discover a link only after
         // insertion. Capture resource load events as a fallback for links whose load
@@ -1316,6 +1353,34 @@ export const hookTasks: HookTask[] = [
           }
         });
 
+        // ShadowRoot has its own innerHTML setter; Element.prototype does not cover it.
+        const shadowRootPrototype = (win as any).ShadowRoot?.prototype;
+        if (shadowRootPrototype) {
+          useSetterProxy(shadowRootPrototype, 'innerHTML', {
+            apply(target, thisArg: ShadowRoot, args) {
+              const result = Reflect.apply(target, thisArg, args);
+              filterStyleTree(thisArg);
+              return result;
+            }
+          });
+        }
+
+        // setHTMLUnsafe() can create Declarative Shadow Roots while parsing a fragment.
+        // Scan the host subtree afterwards and install observers on each discovered open root.
+        const setHTMLUnsafeHandler = {
+          apply(target: Function, thisArg: Element | ShadowRoot, args: any[]) {
+            const result = Reflect.apply(target, thisArg, args);
+            processStyleSources(thisArg as Node);
+            scanShadowRoots?.(thisArg as Node);
+            return result;
+          }
+        };
+
+        useProxy(win.Element.prototype as any, 'setHTMLUnsafe' as any, setHTMLUnsafeHandler);
+        if (shadowRootPrototype) {
+          useProxy(shadowRootPrototype, 'setHTMLUnsafe' as any, setHTMLUnsafeHandler);
+        }
+
         const characterDataPrototype = (win as any).CharacterData?.prototype;
         if (characterDataPrototype) {
           useSetterProxy(characterDataPrototype, 'data', {
@@ -1377,6 +1442,15 @@ export const hookTasks: HookTask[] = [
 
         for (const proto of parentNodePrototypes) {
           useProxy(proto, ['append', 'prepend', 'replaceChildren'], parentNodeHandler);
+        }
+
+        // ShadowRoot exposes ParentNode methods on its own prototype in Chromium.
+        // Hook it explicitly rather than relying on DocumentFragment inheritance.
+        const shadowRootParentPrototype = (win as any).ShadowRoot?.prototype;
+        if (shadowRootParentPrototype) {
+          useProxy(shadowRootParentPrototype, [
+            'append', 'prepend', 'replaceChildren',
+          ], parentNodeHandler);
         }
 
         const adjacentContentHandler = {
