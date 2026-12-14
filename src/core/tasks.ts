@@ -1028,12 +1028,12 @@ export const hookTasks: HookTask[] = [
           wrapStyleDescriptor(proto);
         }
 
-        const filterStyleElement = (element: HTMLStyleElement) => {
+        function filterStyleElement(element: HTMLStyleElement): void {
           try {
             const sheet = element.sheet;
             if (sheet) filterStyleSheet(sheet);
           } catch { }
-        };
+        }
 
         const findStyleElement = (node: Node | null): HTMLStyleElement | null => {
           let current = node;
@@ -1092,6 +1092,19 @@ export const hookTasks: HookTask[] = [
           return styles;
         };
 
+        const collectStyleLinks = (node: any): HTMLLinkElement[] => {
+          if (!node || typeof node !== 'object') return [];
+
+          const links: HTMLLinkElement[] = [];
+          if (node.nodeType === 1 && node.localName === 'link') {
+            links.push(node as HTMLLinkElement);
+          }
+          if (typeof node.querySelectorAll === 'function') {
+            links.push(...Array.from(node.querySelectorAll('link')) as HTMLLinkElement[]);
+          }
+          return links;
+        };
+
         function filterRule(rule: CSSRule): void {
           const FontFaceRule = (win as any).CSSFontFaceRule;
           if (FontFaceRule && rule instanceof FontFaceRule) return;
@@ -1123,10 +1136,130 @@ export const hookTasks: HookTask[] = [
           }
         }
 
-        const filterElementStyle = (element: Element) => {
+        // Some linked stylesheets can become available before discovery/load callbacks
+        // run. Filter again when page code obtains the stylesheet through these getters.
+        const linkPrototype = (win as any).HTMLLinkElement?.prototype;
+        if (linkPrototype) {
+          useGetterProxy(linkPrototype, 'sheet', (_, getter) => ({
+            apply(target, thisArg: HTMLLinkElement, args: any[]) {
+              const sheet = getter.call(thisArg) as CSSStyleSheet | null;
+              if (sheet) filterStyleSheet(sheet);
+              return sheet;
+            }
+          }));
+        }
+
+        const documentPrototype = win.Document?.prototype;
+        if (documentPrototype) {
+          useGetterProxy(documentPrototype, 'styleSheets', (_, getter) => ({
+            apply(target, thisArg: Document, args: any[]) {
+              const sheets = getter.call(thisArg) as StyleSheetList;
+              for (let i = 0; i < sheets.length; i++) {
+                filterStyleSheet(sheets[i] as CSSStyleSheet);
+              }
+              return sheets;
+            }
+          }));
+        }
+
+        /*
+         * Linked stylesheets are not reached through HTMLStyleElement.sheet.
+         * Process them when discovered and again after their load event.
+         */
+        const observedLinks = new WeakSet<HTMLLinkElement>();
+
+        const filterLinkStyleSheet = (link: HTMLLinkElement) => {
+          if (!link.relList.contains('stylesheet')) return;
+
+          try {
+            const sheet = link.sheet;
+            if (sheet) filterStyleSheet(sheet);
+          } catch {
+            // The browser may deny CSSOM access to a cross-origin stylesheet.
+          }
+        };
+
+        const observeStyleLink = (link: HTMLLinkElement) => {
+          if (!observedLinks.has(link)) {
+            observedLinks.add(link);
+            link.addEventListener('load', () => filterLinkStyleSheet(link));
+          }
+
+          // Handles already-loaded sheets and rel/href changes.
+          filterLinkStyleSheet(link);
+        };
+
+        const processStyleSources = (node: Node) => {
+          if (node.nodeType !== 1 && node.nodeType !== 9 && node.nodeType !== 11) {
+            return;
+          }
+
+          const root = node as ParentNode;
+          if (node.nodeType === 1) {
+            const element = node as Element;
+
+            if (element.localName === 'style') {
+              filterStyleElement(element as HTMLStyleElement);
+            } else if (element.localName === 'link') {
+              observeStyleLink(element as HTMLLinkElement);
+            }
+          }
+
+          for (const element of Array.from(
+            root.querySelectorAll('style, link[rel~="stylesheet"]')
+          )) {
+            if (element.localName === 'style') {
+              filterStyleElement(element as HTMLStyleElement);
+            } else if (element.localName === 'link') {
+              observeStyleLink(element as HTMLLinkElement);
+            }
+          }
+        };
+
+        // Scan stylesheets that were already present when the font hook started.
+        processStyleSources(win.document);
+        for (const sheet of Array.from(win.document.styleSheets)) {
+          filterStyleSheet(sheet);
+        }
+
+        // Observe dynamically inserted links and changes to their href/rel attributes.
+        const styleSourceObserver = new win.MutationObserver((mutations) => {
+          for (const mutation of mutations) {
+            if (mutation.type === 'childList') {
+              for (const node of Array.from(mutation.addedNodes)) {
+                processStyleSources(node);
+              }
+            } else if (
+              mutation.type === 'attributes' &&
+              mutation.target.nodeType === 1 &&
+              (mutation.target as Element).localName === 'link'
+            ) {
+              observeStyleLink(mutation.target as HTMLLinkElement);
+            }
+          }
+        });
+
+        styleSourceObserver.observe(win.document, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['href', 'rel'],
+        });
+
+        // A MutationObserver runs asynchronously and can discover a link only after
+        // insertion. Capture resource load events as a fallback for links whose load
+        // completes before the observer has attached a per-link listener.
+        win.document.addEventListener('load', (event: Event) => {
+          const target = event.target;
+          if (target && (target as Element).localName === 'link') {
+            filterLinkStyleSheet(target as HTMLLinkElement);
+          }
+        }, true);
+
+        function filterElementStyle(element: Element): void {
           const style = (element as any).style as CSSStyleDeclaration | undefined;
           if (style) filterStyleDeclaration(style);
-        };
+        }
 
         // CSSStyleSheet and CSSGroupingRule parse declarations without calling setProperty().
         const insertRuleHandler = {
@@ -1207,9 +1340,13 @@ export const hookTasks: HookTask[] = [
         const nodeInsertionHandler = {
           apply(target: Function, thisArg: Node, args: any[]) {
             const styles = collectStyleElements(args[0]);
+            const links = collectStyleLinks(args[0]);
+            // Attach before native insertion starts the stylesheet fetch.
+            for (const link of links) observeStyleLink(link);
             const result = Reflect.apply(target, thisArg, args);
             filterStyleOwner(thisArg);
             for (const style of styles) filterStyleElement(style);
+            for (const link of links) filterLinkStyleSheet(link);
             return result;
           }
         };
@@ -1221,9 +1358,13 @@ export const hookTasks: HookTask[] = [
         const parentNodeHandler = {
           apply(target: Function, thisArg: Node, args: any[]) {
             const styles = args.flatMap((value) => collectStyleElements(value));
+            const links = args.flatMap((value) => collectStyleLinks(value));
+            // Register link listeners before append()/prepend()/replaceChildren() starts fetching.
+            for (const link of links) observeStyleLink(link);
             const result = Reflect.apply(target, thisArg, args);
             filterStyleOwner(thisArg);
             for (const style of styles) filterStyleElement(style);
+            for (const link of links) filterLinkStyleSheet(link);
             return result;
           }
         };
