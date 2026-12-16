@@ -8,6 +8,15 @@ import type { FingerprintContext } from '../core';
  */
 export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>) {
   const { win, newProxy, useProxy, useSetterProxy, useGetterProxy } = ctx;
+  const originalFontFamilies = new WeakMap<CSSStyleDeclaration, string>();
+  const trackedFontStyles = new Set<CSSStyleDeclaration>();
+  const filteringFontStyles = new WeakSet<CSSStyleDeclaration>();
+
+  const rememberFontStyle = (style: CSSStyleDeclaration, value: string) => {
+    originalFontFamilies.set(style, value);
+    trackedFontStyles.add(style);
+  };
+
   /* DOM font metrics */
   if (win?.CSSStyleDeclaration) {
     const genericFamilies = new Set([
@@ -86,13 +95,28 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>) {
         const value = args[1];
 
         if (property === 'font-family' && typeof value === 'string') {
+          if (!filteringFontStyles.has(thisArg)) {
+            rememberFontStyle(thisArg, value);
+          }
           args[1] = filterFontFamilies(value);
         }
 
         const result = Reflect.apply(target, thisArg, args);
 
         if (property === 'font' && typeof thisArg.fontFamily === 'string') {
-          thisArg.fontFamily = filterFontFamilies(thisArg.fontFamily);
+          const current = thisArg.fontFamily;
+          if (current && !filteringFontStyles.has(thisArg)) {
+            rememberFontStyle(thisArg, current);
+          }
+          const filtered = filterFontFamilies(current);
+          if (filtered !== current) {
+            filteringFontStyles.add(thisArg);
+            try {
+              thisArg.fontFamily = filtered;
+            } finally {
+              filteringFontStyles.delete(thisArg);
+            }
+          }
         }
 
         return result;
@@ -107,14 +131,27 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>) {
     const styleCache = new WeakMap<CSSStyleDeclaration, CSSStyleDeclaration>();
     const styleTargets = new WeakMap<object, CSSStyleDeclaration>();
 
+    // CSS rule style getters may already return a wrapped declaration in Chromium.
+    // Always normalize nested proxies to the original CSSStyleDeclaration so cache
+    // entries, tracked styles and WeakMap keys use one stable object identity.
+    const unwrapStyle = (style: CSSStyleDeclaration): CSSStyleDeclaration => {
+      let target = style;
+      let raw: CSSStyleDeclaration | undefined;
+      while ((raw = styleTargets.get(target))) {
+        target = raw;
+      }
+      return target;
+    };
+
     const wrapStyle = (style: CSSStyleDeclaration): CSSStyleDeclaration => {
-      const cached = styleCache.get(style);
+      const targetStyle = unwrapStyle(style);
+      const cached = styleCache.get(targetStyle);
       if (cached) return cached;
 
       const methods = new Map<PropertyKey, Function>();
       let proxy: CSSStyleDeclaration;
 
-      proxy = newProxy(style, {
+      proxy = newProxy(targetStyle, {
         get(target, property) {
           const value = Reflect.get(target, property, target);
           if (typeof value !== 'function' || property === 'constructor') {
@@ -147,9 +184,15 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>) {
           ) {
             const current = target.fontFamily;
             if (current) {
+              rememberFontStyle(target, current);
               const filtered = filterFontFamilies(current);
               if (filtered !== current) {
-                target.setProperty('font-family', filtered);
+                filteringFontStyles.add(target);
+                try {
+                  target.setProperty('font-family', filtered);
+                } finally {
+                  filteringFontStyles.delete(target);
+                }
               }
             }
           }
@@ -157,22 +200,33 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>) {
         }
       });
 
-      styleCache.set(style, proxy);
-      styleTargets.set(proxy, style);
+      styleCache.set(targetStyle, proxy);
+      styleTargets.set(proxy, targetStyle);
       return proxy;
     };
 
     const filterStyleDeclaration = (style: CSSStyleDeclaration) => {
-      const current = style.getPropertyValue('font-family');
+      const target = unwrapStyle(style);
+      const current = target.getPropertyValue('font-family');
       if (!current) return;
 
-      const filtered = filterFontFamilies(current);
+      if (!originalFontFamilies.has(target)) {
+        rememberFontStyle(target, current);
+      }
+
+      const original = originalFontFamilies.get(target) ?? current;
+      const filtered = filterFontFamilies(original);
       if (filtered !== current) {
-        style.setProperty(
-          'font-family',
-          filtered,
-          style.getPropertyPriority('font-family')
-        );
+        filteringFontStyles.add(target);
+        try {
+          target.setProperty(
+            'font-family',
+            filtered,
+            target.getPropertyPriority('font-family')
+          );
+        } finally {
+          filteringFontStyles.delete(target);
+        }
       }
     };
 
@@ -196,7 +250,11 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>) {
           apply(target, thisArg, args) {
             const result = Reflect.apply(target, thisArg, args);
             const style = Reflect.apply(descriptor.get!, thisArg, []) as CSSStyleDeclaration;
-            if (style) filterStyleDeclaration(wrapStyle(style));
+            if (style) {
+              const current = style.getPropertyValue('font-family');
+              if (current) rememberFontStyle(style, current);
+              filterStyleDeclaration(wrapStyle(style));
+            }
             return result;
           }
         });
@@ -498,7 +556,12 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>) {
 
     function filterElementStyle(element: Element): void {
       const style = (element as any).style as CSSStyleDeclaration | undefined;
-      if (style) filterStyleDeclaration(style);
+      if (style) {
+        const target = unwrapStyle(style);
+        const current = target.getPropertyValue('font-family');
+        if (current) rememberFontStyle(target, current);
+        filterStyleDeclaration(target);
+      }
     }
 
     // CSSStyleSheet and CSSGroupingRule parse declarations without calling setProperty().
