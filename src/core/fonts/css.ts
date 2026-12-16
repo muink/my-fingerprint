@@ -86,7 +86,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
           escaped = false;
           continue;
         }
-        if (char === '\\\\') {
+        if (char === '\\') {
           escaped = true;
           continue;
         }
@@ -439,15 +439,64 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       return !!(FontFaceRule && rule instanceof FontFaceRule) || rule.type === 5;
     };
 
+    // CSSFontFaceRule.style is read-only in Firefox. Replace the rule through
+    // its parent rule list instead of trying to mutate its descriptors.
+    const replaceFontFaceRule = (
+      rule: CSSRule,
+      style: CSSStyleDeclaration,
+      src: string
+    ): CSSRule | null => {
+      const parent = (rule as any).parentRule ?? (rule as any).parentStyleSheet;
+      if (!parent?.cssRules || typeof parent.deleteRule !== 'function' ||
+          typeof parent.insertRule !== 'function') {
+        return null;
+      }
+
+      const index = Array.from(parent.cssRules as CSSRuleList).indexOf(rule);
+      if (index < 0) return null;
+
+      const declarations: string[] = [];
+      let hasSrc = false;
+      for (let i = 0; i < style.length; i++) {
+        const name = style.item(i);
+        if (!name) continue;
+
+        const isSrc = name.toLowerCase() === 'src';
+        if (isSrc) hasSrc = true;
+        if (isSrc && !src) continue;
+
+        const value = isSrc ? src : style.getPropertyValue(name);
+        if (!value) continue;
+
+        const priority = style.getPropertyPriority(name);
+        declarations.push(name + ': ' + value + (priority ? ' !' + priority : '') + ';');
+      }
+
+      if (src && !hasSrc) declarations.push('src: ' + src + ';');
+
+      const ruleText = '@font-face { ' + declarations.join(' ') + ' }';
+      try {
+        parent.insertRule(ruleText, index + 1);
+        try {
+          parent.deleteRule(index);
+        } catch {
+          parent.deleteRule(index + 1);
+          return null;
+        }
+        return parent.cssRules[index] ?? null;
+      } catch {
+        return null;
+      }
+    };
+
     const filterFontFaceRule = (rule: CSSRule) => {
       if (!isFontFaceRule(rule)) return false;
 
-      const style = (rule as CSSFontFaceRule).style;
+      let activeRule = rule as CSSFontFaceRule;
+      const style = activeRule.style;
       if (!style) return true;
 
       const src = style.getPropertyValue('src');
-      let hasWebSource = false;
-
       if (src) {
         const sources = splitCssSources(src);
         const keptSources = sources.filter((source) => {
@@ -456,27 +505,34 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
             const localFamily = normalizeFamilyName(local[2] ?? local[3] ?? '');
             return localFamily.length > 0 && allowSet.has(localFamily);
           }
-
-          if (/\burl\s*\(/i.test(source)) {
-            hasWebSource = true;
-          }
           return true;
         });
 
         const filteredSrc = keptSources.join(', ');
         if (filteredSrc !== src) {
-          if (filteredSrc) {
-            style.setProperty('src', filteredSrc, style.getPropertyPriority('src'));
-          } else {
-            style.removeProperty('src');
+          try {
+            if (filteredSrc) {
+              style.setProperty('src', filteredSrc, style.getPropertyPriority('src'));
+            } else {
+              style.removeProperty('src');
+            }
+          } catch {
+            const replacement = replaceFontFaceRule(rule, style, filteredSrc);
+            if (!replacement) return true;
+            activeRule = replacement as CSSFontFaceRule;
           }
         }
       }
 
+      const activeStyle = activeRule.style;
+      const hasWebSource = splitCssSources(
+        activeStyle.getPropertyValue('src')
+      ).some((source) => /\burl\s*\(/i.test(source));
+
       // Only a genuine URL-backed face is a page-provided web font. A local-only
       // alias must not become a way to bypass the system-font allowlist.
       if (hasWebSource) {
-        const family = style.getPropertyValue('font-family');
+        const family = activeStyle.getPropertyValue('font-family');
         if (family) {
           const name = normalizeFamilyName(family);
           if (name) webFontFamilies.add(name);
@@ -736,6 +792,16 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       }
     }
 
+    const containsFontFaceRule = (rule: CSSRule): boolean => {
+      if (isFontFaceRule(rule)) return true;
+      const nestedRules = (rule as any).cssRules as CSSRuleList | undefined;
+      if (!nestedRules) return false;
+      for (let i = 0; i < nestedRules.length; i++) {
+        if (containsFontFaceRule(nestedRules[i])) return true;
+      }
+      return false;
+    };
+
     // CSSStyleSheet and CSSGroupingRule parse declarations without calling setProperty().
     const insertRuleHandler = {
       apply(target: Function, thisArg: any, args: any[]) {
@@ -749,7 +815,10 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
             if (nestedRules) {
               collectWebFontRules(nestedRules, new WeakSet<CSSStyleSheet>());
             }
-            if (webFontFamilies.size !== previousSize) {
+            if (
+              webFontFamilies.size !== previousSize ||
+              containsFontFaceRule(rule)
+            ) {
               refreshTrackedFontStyles();
             }
             filterRule(rule);
