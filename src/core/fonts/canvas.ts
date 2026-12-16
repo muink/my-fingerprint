@@ -6,7 +6,7 @@ import type { FingerprintContext } from '../core';
  * Filter Canvas 2D and OffscreenCanvas font assignments while preserving the page-visible value.
  * The original string is stored per context so reads do not reveal the sanitized fallback.
  */
-export function installFontCanvas(ctx: FingerprintContext, allowSet: Set<string>) {
+export function installFontCanvas(ctx: FingerprintContext, allowSet: Set<string>, webFontFamilies = new Set<string>()) {
   const { win, worker, useSetterProxy, useGetterProxy } = ctx;
   /* Canvas 2d */
   if (worker || win) {
@@ -40,7 +40,7 @@ export function installFontCanvas(ctx: FingerprintContext, allowSet: Set<string>
           const font = args[0]
           if (font) {
             const { prefix, families } = parseFontString(font);
-            const fs = families.filter(f => allowSet.has(f.toLowerCase()));
+            const fs = families.filter(f => allowSet.has(f.toLowerCase()) || webFontFamilies.has(f.toLowerCase()));
             if (fs.length === 0) {
               fs.push('sans-serif')
             }
