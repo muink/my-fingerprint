@@ -128,19 +128,25 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
 
       if (key === 'entries') {
         return (function* () {
-          for (const entry of iterator) {
+          let step = iterator.next();
+          while (!step.done) {
+            const entry = step.value;
             if (!hiddenFaces.has(entry[0])) {
               yield entry;
             }
+            step = iterator.next();
           }
         })();
       }
 
       return (function* () {
-        for (const face of iterator) {
+        let step = iterator.next();
+        while (!step.done) {
+          const face = step.value;
           if (!hiddenFaces.has(face)) {
             yield face;
           }
+          step = iterator.next();
         }
       })();
     },
@@ -152,8 +158,10 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
 
       let size = 0;
       const iterator = Reflect.apply(nativeValues, thisArg, []) as IterableIterator<FontFace>;
-      for (const face of iterator) {
-        if (!hiddenFaces.has(face)) size++;
+      let step = iterator.next();
+      while (!step.done) {
+        if (!hiddenFaces.has(step.value)) size++;
+        step = iterator.next();
       }
 
       return size;
