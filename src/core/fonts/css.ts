@@ -13,6 +13,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
   const trackedFontStyles = new Set<CSSStyleDeclaration>();
   const filteringFontStyles = new WeakSet<CSSStyleDeclaration>();
   let refreshingFontStyles = false;
+  let rebuildWebFontRegistry = () => {};
 
   const rememberFontStyle = (style: CSSStyleDeclaration, value: string) => {
     originalFontFamilies.set(style, value);
@@ -706,11 +707,18 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     };
 
     const handleStyleMutations = (mutations: MutationRecord[]) => {
+      let stylesRemoved = false;
+
       for (const mutation of mutations) {
         if (mutation.type === 'childList') {
           for (const node of Array.from(mutation.addedNodes)) {
             processStyleSources(node);
             scanShadowRoots?.(node);
+          }
+          for (const node of Array.from(mutation.removedNodes)) {
+            if (collectStyleElements(node).length || collectStyleLinks(node).length) {
+              stylesRemoved = true;
+            }
           }
         } else if (
           mutation.type === 'attributes' &&
@@ -718,8 +726,11 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
           (mutation.target as Element).localName === 'link'
         ) {
           observeStyleLink(mutation.target as HTMLLinkElement);
+          stylesRemoved = true;
         }
       }
+
+      if (stylesRemoved) rebuildWebFontRegistry();
     };
 
     const observedShadowRoots = new WeakSet<ShadowRoot>();
@@ -750,6 +761,58 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       for (const element of elements) {
         const root = element.shadowRoot;
         if (root) observeShadowRoot(root);
+      }
+    };
+
+    // Rebuild from active document and ShadowRoot stylesheets so removed
+    // @font-face rules no longer keep their Web Font exemption.
+    rebuildWebFontRegistry = () => {
+      const sheets = new Set<CSSStyleSheet>();
+      const visitedRoots = new WeakSet<ShadowRoot>();
+
+      const collectSheets = (root: Document | ShadowRoot) => {
+        const styleSheets = (root as any).styleSheets as StyleSheetList | undefined;
+        if (styleSheets) {
+          for (let i = 0; i < styleSheets.length; i++) {
+            sheets.add(styleSheets[i] as CSSStyleSheet);
+          }
+        }
+
+        const adopted = (root as any).adoptedStyleSheets as CSSStyleSheet[] | undefined;
+        if (adopted) {
+          for (const sheet of adopted) sheets.add(sheet);
+        }
+
+        for (const element of Array.from(root.querySelectorAll('*'))) {
+          const shadowRoot = element.shadowRoot;
+          if (shadowRoot && !visitedRoots.has(shadowRoot)) {
+            visitedRoots.add(shadowRoot);
+            collectSheets(shadowRoot);
+          }
+        }
+      };
+
+      collectSheets(win.document);
+
+      const previous = new Set(webFontFamilies);
+      webFontFamilies.clear();
+
+      const visitedSheets = new WeakSet<CSSStyleSheet>();
+      for (const sheet of sheets) {
+        if (visitedSheets.has(sheet)) continue;
+        visitedSheets.add(sheet);
+        try {
+          collectWebFontRules(sheet.cssRules, visitedSheets);
+        } catch {
+          // Cross-origin stylesheets may deny CSSOM access.
+        }
+      }
+
+      if (
+        previous.size !== webFontFamilies.size ||
+        Array.from(previous).some((family) => !webFontFamilies.has(family))
+      ) {
+        refreshTrackedFontStyles();
       }
     };
 
