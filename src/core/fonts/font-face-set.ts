@@ -3,8 +3,8 @@ import { base64ToUint8Array } from '@/utils/array';
 import type { FingerprintContext } from '../core';
 
 /**
- * Mask FontFaceSet collection APIs and register empty local faces for blocked system fonts.
- * Keep the synthetic collection separate from the browser's native set to hide placeholders.
+ * Hide internal placeholder faces while preserving the browser's native FontFaceSet
+ * collection, including CSS-connected @font-face objects and their document order.
  */
 export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[]) {
   const { win, useProxy, useGetterProxy } = ctx;
@@ -12,19 +12,22 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
   if (!win) return;
 
   const proto = win.FontFaceSet.prototype;
+
+  // Capture native methods before installing any proxies.
   const nativeHas = proto.has;
   const nativeDelete = proto.delete;
+  const nativeValues = proto.values;
+  const nativeForEach = proto.forEach;
   const nativeSizeGetter = Object.getOwnPropertyDescriptor(proto, 'size')?.get;
 
-  // The page-visible collection only contains faces explicitly added by page code.
-  const ffs = new Set<FontFace>();
+  // Only manually-added page FontFace objects are tracked here.
+  // CSS-connected faces are managed by the browser and must remain in its collection.
+  const pageFaces = new Set<FontFace>();
 
-  // Synthetic faces must remain in the native set to mask blocked system fonts,
-  // but must never become visible through the public FontFaceSet APIs.
+  // Synthetic faces remain registered natively but are hidden from page-facing APIs.
   const hiddenFaces = new WeakSet<FontFace>();
 
   const assertFontFaceSetReceiver = (receiver: unknown) => {
-    // Use the original native getter for the platform's Web IDL brand check.
     if (nativeSizeGetter) {
       Reflect.apply(nativeSizeGetter, receiver, []);
     }
@@ -33,7 +36,7 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
   const emptyWoff2Base64 = "d09GMgABAAAAAAHIAAoAAAAABMgAAAF+AAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAAgjoKKD4LBAABNgIkAwQEIAWDLQckGyYEyJ4D7uwQQ3N4OR5Z/PGykGuzrywentba+zO7i5hUmqYrAa80ukkJJqFeDogm8lq16e084xHyQPVmeRwWBa6ldRerIkxchEkypz4kSxb69DdfG+djAr3zQFMcCzsPpA0453kCCS2u8+wv/kIfEP/ubBxLY3mlJZaWl5LjdUERJ7hWkl4SXPF6fFmKNpIqYy568aztyYm+dUioGeLH/RGQRxFmARkZkwCWCYFJilEkSVDX/g8IiIq7LUBCQivaAQVIRdFRdhU79Mj2+WZv80ezAALB323v1vhv7SjA6+XL4ZqOYjE10SqB4JBmnChQcwIAANHFgWpIz9/a6VGA0I4ASaVdgGyCCqDQbgFAaVoKoNJukxBFmzBorCDptA+yVW9QGPQBpYafXRmM/ALk+5P/XxmtROUSh17AFQ8jRblUkaY1T5vGCysmHNLi7ORhNtl6COam856OWg2TfoiFPAFWYXN6u92b3dxtnZ3SnBqvtwwvvd0EdYPCizhEBAAA";
   const emptyWoff2 = base64ToUint8Array(emptyWoff2Base64);
 
-  // Register placeholders before patching the public collection methods.
+  // Register internal placeholders before wrapping FontFaceSet methods.
   for (const family of blocklist) {
     const face = new win.FontFace(family, emptyWoff2);
 
@@ -45,12 +48,13 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
     apply(_target: Function, thisArg: FontFaceSet) {
       assertFontFaceSetReceiver(thisArg);
 
-      // Delete only page-added faces. Synthetic placeholders must remain registered.
-      for (const face of ffs) {
+      // Remove only page-added faces; native CSS-connected faces and our placeholders stay.
+      for (const face of pageFaces) {
         Reflect.apply(nativeDelete, thisArg, [face]);
       }
 
-      return ffs.clear();
+      pageFaces.clear();
+      return undefined;
     }
   });
 
@@ -58,26 +62,28 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
     apply(target, thisArg, args) {
       if (key === 'add') {
         const face = args[0] as FontFace;
+        const alreadyPresent = Reflect.apply(nativeHas, thisArg, [face]);
+
         Reflect.apply(target, thisArg, args);
 
-        // Never expose an internal placeholder, even if it is passed back to add().
-        if (!hiddenFaces.has(face)) {
-          ffs.add(face);
+        // A CSS-connected face is already present and must not be tracked as page-added.
+        // Hidden placeholders also remain outside the page-visible collection.
+        if (!alreadyPresent && !hiddenFaces.has(face)) {
+          pageFaces.add(face);
         }
 
-        // The specification requires add() to return the FontFaceSet itself.
         return thisArg;
       }
 
       if (key === 'delete') {
         const face = args[0] as FontFace;
 
-        // Validate the receiver before applying the hidden-face rule.
+        // Validate receiver and argument before applying the hidden-face rule.
         Reflect.apply(nativeHas, thisArg, [face]);
         if (hiddenFaces.has(face)) return false;
 
         const result = Reflect.apply(target, thisArg, args);
-        ffs.delete(face);
+        pageFaces.delete(face);
         return result;
       }
 
@@ -86,7 +92,7 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
     },
   }));
 
-  // Filter native load() results so callers cannot obtain a reference to a placeholder.
+  // Never expose internal placeholders through document.fonts.load().
   useProxy(proto, 'load', {
     apply(target, thisArg, args) {
       const promise = Reflect.apply(target, thisArg, args) as Promise<FontFace[]>;
@@ -94,21 +100,20 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
     }
   });
 
-  // FontFaceSet.forEach(callback, thisArg) must pass the actual FontFaceSet
-  // as callback argument #3, not the internal Set used for bookkeeping.
+  // Keep native iteration order: CSS-connected faces first, then page-added faces.
+  // Filter only the extension's own synthetic placeholders.
   useProxy(proto, 'forEach', {
     apply(target, thisArg, args) {
       const callback = args[0];
       if (typeof callback !== 'function') {
-        // Preserve the native TypeError and native receiver validation behavior.
         return Reflect.apply(target, thisArg, args);
       }
 
       const callbackThisArg = args[1];
-      return Reflect.apply(target, thisArg, [
-        (face: FontFace) => {
-          if (ffs.has(face)) {
-            Reflect.apply(callback, callbackThisArg, [face, face, thisArg]);
+      return Reflect.apply(nativeForEach, thisArg, [
+        (face: FontFace, key: FontFace, set: FontFaceSet) => {
+          if (!hiddenFaces.has(face)) {
+            Reflect.apply(callback, callbackThisArg, [face, key, set]);
           }
         }
       ]);
@@ -118,16 +123,40 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
   useProxy(proto, [
     Symbol.iterator, 'entries', 'keys', 'values',
   ], (key) => ({
-    apply(_target, thisArg, args) {
-      assertFontFaceSetReceiver(thisArg);
-      return Reflect.apply(ffs[key] as (...values: any[]) => any, ffs, args);
+    apply(target, thisArg, args) {
+      const iterator = Reflect.apply(target, thisArg, args) as IterableIterator<any>;
+
+      if (key === 'entries') {
+        return (function* () {
+          for (const entry of iterator) {
+            if (!hiddenFaces.has(entry[0])) {
+              yield entry;
+            }
+          }
+        })();
+      }
+
+      return (function* () {
+        for (const face of iterator) {
+          if (!hiddenFaces.has(face)) {
+            yield face;
+          }
+        }
+      })();
     },
   }));
 
-  useGetterProxy(proto, 'size', (key) => ({
+  useGetterProxy(proto, 'size', () => ({
     apply(_target, thisArg) {
       assertFontFaceSetReceiver(thisArg);
-      return Reflect.get(ffs, key);
+
+      let size = 0;
+      const iterator = Reflect.apply(nativeValues, thisArg, []) as IterableIterator<FontFace>;
+      for (const face of iterator) {
+        if (!hiddenFaces.has(face)) size++;
+      }
+
+      return size;
     }
   }));
 }
