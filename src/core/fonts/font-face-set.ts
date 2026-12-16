@@ -58,14 +58,15 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
     apply(target, thisArg, args) {
       if (key === 'add') {
         const face = args[0] as FontFace;
-        const result = Reflect.apply(target, thisArg, args);
+        Reflect.apply(target, thisArg, args);
 
         // Never expose an internal placeholder, even if it is passed back to add().
         if (!hiddenFaces.has(face)) {
           ffs.add(face);
         }
 
-        return result;
+        // The specification requires add() to return the FontFaceSet itself.
+        return thisArg;
       }
 
       if (key === 'delete') {
