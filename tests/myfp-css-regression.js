@@ -341,7 +341,17 @@
     return readRule(shadow.querySelector('style').sheet.cssRules[0]);
   });
 
-  await test('E3 ShadowRoot.append()', () => {
+  await test('E3 closed ShadowRoot observes later style insertions', async () => {
+    const host = makeElement();
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const style = document.createElement('style');
+    style.textContent = CSS_RULE;
+    shadow.append(style);
+    await wait(0);
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('E4 ShadowRoot.append()', () => {
     const host = makeElement();
     const shadow = host.attachShadow({ mode: 'open' });
     const style = document.createElement('style');
@@ -350,7 +360,7 @@
     return readRule(style.sheet.cssRules[0]);
   });
 
-  await test('E4 Element.setHTMLUnsafe() creates DSD (immediate + after MutationObserver)', async () => {
+  await test('E5 Element.setHTMLUnsafe() creates DSD (immediate + after MutationObserver)', async () => {
     if (typeof Element.prototype.setHTMLUnsafe !== 'function') {
       return { status: 'SKIP', reason: 'setHTMLUnsafe unsupported' };
     }
@@ -420,7 +430,7 @@
     };
   });
 
-  await test('E5 ShadowRoot.setHTMLUnsafe() creates nested DSD', () => {
+  await test('E6 ShadowRoot.setHTMLUnsafe() creates nested DSD', () => {
     const host = makeElement();
     const outer = host.attachShadow({ mode: 'open' });
     if (typeof outer.setHTMLUnsafe !== 'function') return { status: 'SKIP', reason: 'ShadowRoot.setHTMLUnsafe unsupported' };
@@ -430,8 +440,65 @@
     return readRule(nested.querySelector('style').sheet.cssRules[0]);
   });
 
-  // F. Wait for MutationObserver delivery, then recheck a late-added style source.
-  await test('F1 late-inserted style subtree (final state)', async () => {
+  // F. CSSOM deletion must revoke stale Web Font exemptions.
+  await test('F1 deleteRule revokes Web Font exemption', () => {
+    if (!('adoptedStyleSheets' in Document.prototype) || typeof CSSStyleSheet.prototype.replaceSync !== 'function') {
+      return { status: 'SKIP', reason: 'Constructed/adopted stylesheets unsupported' };
+    }
+    const family = `__myfp_deleted_${Date.now()}`;
+    const sheet = new CSSStyleSheet();
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    sheet.replaceSync(`@font-face { font-family: "${family}"; src: url(data:font/woff2;base64,d09GMgABAAAAAA==); }`);
+
+    const style = makeStyle(`.myfp-delete-probe { font-family: "${family}", monospace; }`);
+    const before = style.sheet.cssRules[0].style.getPropertyValue('font-family');
+    sheet.deleteRule(0);
+    const after = style.sheet.cssRules[0].style.getPropertyValue('font-family');
+
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter(item => item !== sheet);
+    return {
+      pass: before.toLowerCase().includes(family.toLowerCase()) &&
+        !after.toLowerCase().includes(family.toLowerCase()),
+      before,
+      after,
+    };
+  });
+
+  // G. Detached constructed stylesheets must not grant a Web Font exemption.
+  await test('G1 detached stylesheet does not register Web Fonts', () => {
+    const family = `__myfp_detached_${Date.now()}`;
+    const sheet = new CSSStyleSheet();
+    sheet.insertRule(`@font-face { font-family: "${family}"; src: url(data:font/woff2;base64,d09GMgABAAAAAA==); }`, 0);
+
+    const style = makeStyle(`.myfp-detached-probe { font-family: "${family}", monospace; }`);
+    const usage = style.sheet.cssRules[0].style.getPropertyValue('font-family');
+    return {
+      pass: !usage.toLowerCase().includes(family.toLowerCase()),
+      usage
+    };
+  });
+
+  // H. Adoption must discover rules created before the stylesheet was attached.
+  await test('H1 adoptedStyleSheets registers existing Web Fonts', () => {
+    if (!('adoptedStyleSheets' in Document.prototype) || typeof CSSStyleSheet.prototype.replaceSync !== 'function') {
+      return { status: 'SKIP', reason: 'Constructed/adopted stylesheets unsupported' };
+    }
+    const family = `__myfp_adopted_${Date.now()}`;
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`@font-face { font-family: "${family}"; src: url(data:font/woff2;base64,d09GMgABAAAAAA==); }`);
+    document.adoptedStyleSheets.push(sheet);
+
+    const style = makeStyle(`.myfp-adopted-probe { font-family: "${family}", monospace; }`);
+    const usage = style.sheet.cssRules[0].style.getPropertyValue('font-family');
+    document.adoptedStyleSheets.splice(document.adoptedStyleSheets.indexOf(sheet), 1);
+    return {
+      pass: usage.toLowerCase().includes(family.toLowerCase()),
+      usage
+    };
+  });
+
+  // I. Wait for MutationObserver delivery, then recheck a late-added style source.
+  await test('I1 late-inserted style subtree (final state)', async () => {
     const host = makeElement();
     await nextFrame();
     const style = document.createElement('style');

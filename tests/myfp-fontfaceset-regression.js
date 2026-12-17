@@ -68,14 +68,27 @@
   // ============================================================
 
   const manualFace = makeFace('Manual');
+  const enumerate = (name, callback) => {
+    try {
+      return { value: callback(), error: null };
+    } catch (error) {
+      return {
+        value: null,
+        error: { name: error?.name, message: error?.message, stack: error?.stack }
+      };
+    }
+  };
 
   try {
     const addResult = fonts.add(manualFace);
-
-    const items = [...fonts];
-    const values = [...fonts.values()];
-    const keys = [...fonts.keys()];
-    const entries = [...fonts.entries()];
+    const itemsResult = enumerate('iterator', () => [...fonts]);
+    const valuesResult = enumerate('values', () => [...fonts.values()]);
+    const keysResult = enumerate('keys', () => [...fonts.keys()]);
+    const entriesResult = enumerate('entries', () => [...fonts.entries()]);
+    const items = itemsResult.value ?? [];
+    const values = valuesResult.value ?? [];
+    const keys = keysResult.value ?? [];
+    const entries = entriesResult.value ?? [];
 
     record('FS1', 'add() and collection views', {
       cssFaceLoaded: cssFace !== null,
@@ -83,6 +96,10 @@
       hasManualFace: fonts.has(manualFace),
       hasCSSFace: cssFace !== null && fonts.has(cssFace),
       sizeIncludesBothFaces: fonts.size === baselineSize + 2,
+      iteratorCompleted: !itemsResult.error,
+      valuesCompleted: !valuesResult.error,
+      keysCompleted: !keysResult.error,
+      entriesCompleted: !entriesResult.error,
       iteratorHasManualFace: items.includes(manualFace),
       iteratorHasCSSFace: cssFace !== null && items.includes(cssFace),
       valuesHasCSSFace: cssFace !== null && values.includes(cssFace),
@@ -96,12 +113,18 @@
     }, {
       baselineSize,
       currentSize: fonts.size,
-      iteratorFamilies: items.map(f => f.family)
+      iteratorFamilies: items.map(f => f.family),
+      enumerationErrors: {
+        iterator: itemsResult.error,
+        values: valuesResult.error,
+        keys: keysResult.error,
+        entries: entriesResult.error
+      }
     });
   } catch (error) {
     record('FS1', 'add() and collection views', {
       completedWithoutException: false
-    }, { error: String(error.stack || error) });
+    }, { error: { name: error?.name, message: error?.message, stack: error?.stack } });
   }
 
   // ============================================================
@@ -198,15 +221,23 @@
     const isBlocked = face =>
       face.family.trim().toLowerCase() === BLOCKED_FONT.toLowerCase();
 
-    const iterated = [...fonts];
-    const values = [...fonts.values()];
-    const keys = [...fonts.keys()];
-    const entries = [...fonts.entries()];
+    const iteratedResult = enumerate('iterator', () => [...fonts]);
+    const valuesResult = enumerate('values', () => [...fonts.values()]);
+    const keysResult = enumerate('keys', () => [...fonts.keys()]);
+    const entriesResult = enumerate('entries', () => [...fonts.entries()]);
+    const iterated = iteratedResult.value ?? [];
+    const values = valuesResult.value ?? [];
+    const keys = keysResult.value ?? [];
+    const entries = entriesResult.value ?? [];
 
     const forEachFaces = [];
     fonts.forEach(face => forEachFaces.push(face));
 
     record('FS5', 'placeholder hidden from collection APIs', {
+      iteratorCompleted: !iteratedResult.error,
+      valuesCompleted: !valuesResult.error,
+      keysCompleted: !keysResult.error,
+      entriesCompleted: !entriesResult.error,
       absentFromIterator: !iterated.some(isBlocked),
       absentFromValues: !values.some(isBlocked),
       absentFromKeys: !keys.some(isBlocked),
@@ -216,7 +247,13 @@
       absentFromForEach: !forEachFaces.some(isBlocked)
     }, {
       publicSize: fonts.size,
-      visibleFamilies: iterated.map(f => f.family)
+      visibleFamilies: iterated.map(f => f.family),
+      enumerationErrors: {
+        iterator: iteratedResult.error,
+        values: valuesResult.error,
+        keys: keysResult.error,
+        entries: entriesResult.error
+      }
     });
   } catch (error) {
     record('FS5', 'placeholder hidden from collection APIs', {

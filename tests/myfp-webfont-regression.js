@@ -1,7 +1,7 @@
 // my-fingerprint — CSS Web Font regression
 // Scope: css.ts + canvas.ts
 // Separate from FontFace / FontFaceSet regression.
-// Run in a fresh blank page.
+// Run in a fresh blank page. Requires network access to the Google Fonts WOFF2 URL below.
 
 (async () => {
   'use strict';
@@ -62,6 +62,7 @@
 
   let usageStyle;
   let faceStyle;
+  let sameStyle;
 
   try {
     usageStyle = addStyle(`
@@ -164,7 +165,15 @@
       faceRuleExists: !!mixedRule,
       urlSourceRetained: /url\s*\(/i.test(src),
       blockedLocalSourceRemoved: !/local\s*\(/i.test(src)
-    }, { src });
+    }, {
+      src,
+      rules: Array.from(faceStyle.sheet.cssRules).map(rule => ({
+        type: rule.type,
+        cssText: rule.cssText,
+        family: rule.style?.getPropertyValue('font-family'),
+        src: rule.style?.getPropertyValue('src')
+      }))
+    });
   } catch (error) {
     record('WF3 — mixed source filtering', {
       completedWithoutException: false
@@ -201,7 +210,7 @@
   // ----------------------------------------------------------
 
   try {
-    const sameStyle = addStyle(`
+    sameStyle = addStyle(`
       .same-sheet-test {
         font-family: "${sameSheetFamily}", serif;
       }
@@ -343,6 +352,7 @@
   // Clean up test styles so the next run starts without stale Web Fonts.
   usageStyle?.remove();
   faceStyle?.remove();
+  sameStyle?.remove();
 
   // ----------------------------------------------------------
   // Summary
