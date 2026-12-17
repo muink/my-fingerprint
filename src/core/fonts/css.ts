@@ -1,4 +1,5 @@
 import { notify } from '../utils';
+import { splitCssList } from './css-parser';
 
 import type { FingerprintContext } from '../core';
 
@@ -40,76 +41,8 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       .trim()
       .toLowerCase();
 
-    function splitFontFamilies(value: string) {
-      const families: string[] = [];
-      let start = 0;
-      let quote = '';
-      let escaped = false;
-
-      for (let i = 0; i < value.length; i++) {
-        const char = value[i];
-
-        if (escaped) {
-          escaped = false;
-          continue;
-        }
-        if (char === '\\') {
-          escaped = true;
-          continue;
-        }
-        if (quote) {
-          if (char === quote) quote = '';
-          continue;
-        }
-        if (char === '"' || char === "'") {
-          quote = char;
-        } else if (char === ',') {
-          families.push(value.slice(start, i).trim());
-          start = i + 1;
-        }
-      }
-
-      families.push(value.slice(start).trim());
-      return families;
-    }
-
-
-    function splitCssSources(value: string) {
-      const parts: string[] = [];
-      let start = 0;
-      let quote = '';
-      let escaped = false;
-      let depth = 0;
-
-      for (let i = 0; i < value.length; i++) {
-        const char = value[i];
-        if (escaped) {
-          escaped = false;
-          continue;
-        }
-        if (char === '\\') {
-          escaped = true;
-          continue;
-        }
-        if (quote) {
-          if (char === quote) quote = '';
-          continue;
-        }
-        if (char === '"' || char === "'") {
-          quote = char;
-        } else if (char === '(') {
-          depth++;
-        } else if (char === ')') {
-          depth = Math.max(0, depth - 1);
-        } else if (char === ',' && depth === 0) {
-          parts.push(value.slice(start, i).trim());
-          start = i + 1;
-        }
-      }
-
-      parts.push(value.slice(start).trim());
-      return parts;
-    }
+    const splitFontFamilies = splitCssList;
+    const splitCssSources = splitCssList;
 
     function filterFontFamilies(value: string) {
       const trimmed = value.trim();
@@ -472,6 +405,8 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       return !!(FontFaceRule && rule instanceof FontFaceRule) || rule.type === 5;
     };
 
+    let replacingFontFaceRule = false;
+
     // CSSFontFaceRule.style is read-only in Firefox. Replace the rule through
     // its parent rule list instead of trying to mutate its descriptors.
     const replaceFontFaceRule = (
@@ -508,6 +443,9 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       if (src && !hasSrc) declarations.push('src: ' + src + ';');
 
       const ruleText = '@font-face { ' + declarations.join(' ') + ' }';
+      if (replacingFontFaceRule) return null;
+
+      replacingFontFaceRule = true;
       try {
         parent.insertRule(ruleText, index + 1);
         try {
@@ -519,6 +457,8 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
         return parent.cssRules[index] ?? null;
       } catch {
         return null;
+      } finally {
+        replacingFontFaceRule = false;
       }
     };
 
@@ -748,7 +688,13 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
             scanShadowRoots?.(node);
           }
           for (const node of Array.from(mutation.removedNodes)) {
-            if (collectStyleElements(node).length || collectStyleLinks(node).length) {
+            if (
+              collectStyleElements(node).length ||
+              collectStyleLinks(node).length ||
+              Array.from(observedShadowRoots).some(root =>
+                node === root.host || (node.nodeType === 1 && (node as Element).contains(root.host))
+              )
+            ) {
               stylesRemoved = true;
             }
           }
@@ -765,7 +711,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       if (stylesRemoved) rebuildWebFontRegistry();
     };
 
-    const observedShadowRoots = new WeakSet<ShadowRoot>();
+    const observedShadowRoots = new Set<ShadowRoot>();
 
     const observeShadowRoot = (root: ShadowRoot) => {
       if (observedShadowRoots.has(root)) return;
@@ -825,6 +771,13 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       };
 
       collectSheets(win.document);
+      for (const root of Array.from(observedShadowRoots)) {
+        if (!root.host.isConnected) {
+          observedShadowRoots.delete(root);
+          continue;
+        }
+        collectSheets(root);
+      }
 
       const previous = new Set(webFontFamilies);
       webFontFamilies.clear();
@@ -848,6 +801,55 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       }
     };
 
+    // Constructed stylesheets can be adopted after their rules were created.
+    const adoptedSheetProxies = new WeakMap<CSSStyleSheet[], CSSStyleSheet[]>();
+    const wrapAdoptedSheets = (sheets: CSSStyleSheet[]) => {
+      const existing = adoptedSheetProxies.get(sheets);
+      if (existing) return existing;
+
+      const proxy = newProxy(sheets, {
+        get(target, property, receiver) {
+          if (typeof property === 'string' && [
+            'copyWithin', 'fill', 'pop', 'push', 'reverse',
+            'shift', 'sort', 'splice', 'unshift',
+          ].includes(property)) {
+            return (...args: any[]) => {
+              const result = Reflect.apply((Array.prototype as any)[property], target, args);
+              for (const sheet of target) filterStyleSheet(sheet);
+              rebuildWebFontRegistry();
+              return result;
+            };
+          }
+          return Reflect.get(target, property, receiver);
+        }
+      });
+
+      adoptedSheetProxies.set(sheets, proxy);
+      return proxy;
+    };
+    const adoptedStyleSheetsHandler = {
+      apply(target: Function, thisArg: Document | ShadowRoot, args: any[]) {
+        const result = Reflect.apply(target, thisArg, args);
+        for (const sheet of args[0] ?? []) filterStyleSheet(sheet);
+        rebuildWebFontRegistry();
+        return result;
+      }
+    };
+    for (const proto of [win.Document?.prototype, (win as any).ShadowRoot?.prototype]) {
+      if (!proto) continue;
+      const descriptor = Object.getOwnPropertyDescriptor(proto, 'adoptedStyleSheets');
+      if (descriptor?.get) {
+        useGetterProxy(proto, 'adoptedStyleSheets', (_, getter) => ({
+          apply(_target, thisArg, args) {
+            return wrapAdoptedSheets(getter.call(thisArg) as CSSStyleSheet[]);
+          }
+        }));
+      }
+      if (descriptor?.set) {
+        useSetterProxy(proto, 'adoptedStyleSheets', adoptedStyleSheetsHandler);
+      }
+    }
+
     // Discover URL-backed @font-face declarations across all readable document
     // stylesheets before filtering any family references. This avoids sheet-order
     // dependent false positives when a font face is declared in another sheet.
@@ -862,6 +864,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       filterStyleSheet(sheet);
     }
     scanShadowRoots(win.document);
+    rebuildWebFontRegistry();
 
     // Observe dynamically inserted document styles and links.
     const styleSourceObserver = new win.MutationObserver(handleStyleMutations);
@@ -887,36 +890,17 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       }
     }
 
-    const containsFontFaceRule = (rule: CSSRule): boolean => {
-      if (isFontFaceRule(rule)) return true;
-      const nestedRules = (rule as any).cssRules as CSSRuleList | undefined;
-      if (!nestedRules) return false;
-      for (let i = 0; i < nestedRules.length; i++) {
-        if (containsFontFaceRule(nestedRules[i])) return true;
-      }
-      return false;
-    };
-
     // CSSStyleSheet and CSSGroupingRule parse declarations without calling setProperty().
     const insertRuleHandler = {
       apply(target: Function, thisArg: any, args: any[]) {
         const index = Reflect.apply(target, thisArg, args) as number;
+        if (replacingFontFaceRule) return index;
+
         try {
-          const previousSize = webFontFamilies.size;
           const rule = thisArg.cssRules?.[index] as CSSRule | undefined;
           if (rule) {
-            filterFontFaceRule(rule);
-            const nestedRules = (rule as any).cssRules as CSSRuleList | undefined;
-            if (nestedRules) {
-              collectWebFontRules(nestedRules, new WeakSet<CSSStyleSheet>());
-            }
-            if (
-              webFontFamilies.size !== previousSize ||
-              containsFontFaceRule(rule)
-            ) {
-              refreshTrackedFontStyles();
-            }
             filterRule(rule);
+            rebuildWebFontRegistry();
           }
         } catch { }
         return index;
@@ -930,6 +914,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
         apply(target: Function, thisArg: CSSStyleSheet, args: any[]) {
           const result = Reflect.apply(target, thisArg, args);
           filterStyleSheet(thisArg);
+          rebuildWebFontRegistry();
           return result;
         }
       });
@@ -938,6 +923,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
           const promise = Reflect.apply(target, thisArg, args) as Promise<CSSStyleSheet>;
           return promise.then((sheet) => {
             filterStyleSheet(sheet);
+            rebuildWebFontRegistry();
             return sheet;
           });
         }
@@ -947,6 +933,22 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     const groupingRulePrototype = (win as any).CSSGroupingRule?.prototype;
     if (groupingRulePrototype) {
       useProxy(groupingRulePrototype, 'insertRule', insertRuleHandler);
+      useProxy(groupingRulePrototype, 'deleteRule', {
+        apply(target: Function, thisArg: CSSGroupingRule, args: any[]) {
+          const result = Reflect.apply(target, thisArg, args);
+          if (!replacingFontFaceRule) rebuildWebFontRegistry();
+          return result;
+        }
+      });
+    }
+    if (styleSheetPrototype) {
+      useProxy(styleSheetPrototype, 'deleteRule', {
+        apply(target: Function, thisArg: CSSStyleSheet, args: any[]) {
+          const result = Reflect.apply(target, thisArg, args);
+          if (!replacingFontFaceRule) rebuildWebFontRegistry();
+          return result;
+        }
+      });
     }
 
     // CSS text in a connected <style> element is parsed into a stylesheet immediately.
@@ -967,6 +969,15 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     });
 
     // ShadowRoot has its own innerHTML setter; Element.prototype does not cover it.
+    // Closed roots are not discoverable through element.shadowRoot.
+    useProxy(win.Element.prototype, 'attachShadow', {
+      apply(target, thisArg: Element, args: [ShadowRootInit]) {
+        const root = Reflect.apply(target, thisArg, args) as ShadowRoot;
+        observeShadowRoot(root);
+        return root;
+      }
+    });
+
     const shadowRootPrototype = (win as any).ShadowRoot?.prototype;
     if (shadowRootPrototype) {
       useSetterProxy(shadowRootPrototype, 'innerHTML', {
