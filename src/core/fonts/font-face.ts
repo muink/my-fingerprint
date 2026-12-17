@@ -1,26 +1,24 @@
 import { notify } from '../utils';
 import type { FingerprintContext } from '../core';
+import { splitCssList } from './css-parser';
 
 /**
  * Intercept FontFace construction and replace disallowed local() sources with local("").
  * Embedded/data sources are left unchanged because they do not query installed system fonts.
  */
 export function installFontFace(ctx: FingerprintContext, allowSet: Set<string>) {
-  const { win, useProxy } = ctx;
+  const { win, worker, useProxy } = ctx;
+  const global = win ?? worker;
   /* FontFace */
-  if (win) {
-    useProxy(win, 'FontFace', {
+  if (global) {
+    useProxy(global as any, 'FontFace' as any, {
       construct: (target, args: ConstructorParameters<typeof FontFace>, newTarget) => {
         const source = args[1];
         const localRegex = /local\(/i;
         if (typeof source === 'string' && localRegex.test(source)) {
           notify('strong.fonts')
 
-          // Encode commas inside quotes to placeholder
-          const PLACEHOLDER = '\x00';
-          const encoded = source.replace(/(["'])((?:\\.|(?!\1).)*)\1/gs, (m) => m.replace(/,/g, PLACEHOLDER));
-          // Split and restore
-          const parts = encoded.split(',').map(s => s.trim().replace(new RegExp(PLACEHOLDER, 'g'), ','));
+          const parts = splitCssList(source);
 
           const keept = parts.filter(part => {
             const m = /^local\(\s*(['"]?)(.+?)\1\s*\)$/i.exec(part);
