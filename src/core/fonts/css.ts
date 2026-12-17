@@ -284,14 +284,46 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       }
     };
 
+    // Firefox can retain CSSStyleProperties after their CSSRule is detached.
+    // Those declarations may still be readable, but writes can throw NS_ERROR_NOT_AVAILABLE.
+    const isStyleDeclarationAttached = (style: CSSStyleDeclaration): boolean => {
+      try {
+        let rule = style.parentRule;
+        if (!rule) return true;
+
+        while (rule.parentRule) {
+          const parent = rule.parentRule as CSSGroupingRule;
+          if (!Array.from(parent.cssRules).includes(rule)) return false;
+          rule = parent;
+        }
+
+        const sheet = rule.parentStyleSheet;
+        return !!sheet && Array.from(sheet.cssRules).includes(rule);
+      } catch {
+        return false;
+      }
+    };
+
     // A page may declare a font-family before its @font-face rule is available.
     // Re-evaluate prior declarations when a URL-backed web font is discovered.
     const refreshTrackedFontStyles = () => {
       if (refreshingFontStyles) return;
       refreshingFontStyles = true;
       try {
-        for (const style of trackedFontStyles) {
-          filterStyleDeclaration(style);
+        for (const style of Array.from(trackedFontStyles)) {
+          if (!isStyleDeclarationAttached(style)) {
+            trackedFontStyles.delete(style);
+            originalFontFamilies.delete(style);
+            continue;
+          }
+
+          try {
+            filterStyleDeclaration(style);
+          } catch (error) {
+            if (isStyleDeclarationAttached(style)) throw error;
+            trackedFontStyles.delete(style);
+            originalFontFamilies.delete(style);
+          }
         }
       } finally {
         refreshingFontStyles = false;
