@@ -18,7 +18,7 @@
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
 
-    ctx.font = `32px "${family}"`;
+    ctx.font = `32px ${family}`;
 
     const m = ctx.measureText(sample);
 
@@ -31,8 +31,8 @@
   }
 
   const generic = measure('sans-serif');
-  const allowed = measure('Georgia');
-  const blocked = measure('Segoe UI');
+  const allowed = measure('"Georgia"');
+  const blocked = measure('"Segoe UI"');
 
   const monoCanvas = document.createElement('canvas');
   const monoContext = monoCanvas.getContext('2d');
@@ -48,7 +48,7 @@
       offscreenContext.font = 'italic 12pt "Segoe UI", serif';
       const exposedFont = offscreenContext.font;
       const blockedWidth = offscreenContext.measureText(sample).width;
-      offscreenContext.font = 'italic 12pt sans-serif';
+      offscreenContext.font = 'italic 12pt serif';
       const fallbackWidth = offscreenContext.measureText(sample).width;
       offscreenResult = {
         supported: true,
