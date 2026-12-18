@@ -782,14 +782,21 @@
   const compareMetric = (read) => {
     const filtered = makeMetricText(PROBE_LIST);
     const baseline = makeMetricText('monospace');
+    const familyCheck = checkSvgFontFamily(filtered);
     const actual = read(filtered);
     const expected = read(baseline);
-    const pass = Object.keys(expected).every((key) =>
+    const metricsMatch = Object.keys(expected).every((key) =>
       typeof expected[key] === 'number'
         ? Math.abs(actual[key] - expected[key]) < 0.01
         : actual[key] === expected[key]
     );
-    return { pass, actual, expected };
+    return {
+      pass: familyCheck.pass && metricsMatch,
+      familyCheck,
+      metricsMatch,
+      actual,
+      expected,
+    };
   };
 
   await test('L1 SVG getComputedTextLength/getSubStringLength use filtered font', () => {
