@@ -981,6 +981,65 @@
     };
   });
 
+  // P. Web Animations API font-family keyframes.
+  const checkAnimatedFont = (element) => {
+    const computed = getComputedStyle(element).fontFamily;
+    const normalized = computed.toLowerCase();
+    return {
+      pass: !!computed &&
+        !normalized.includes(PROBE.toLowerCase()) &&
+        normalized.includes('monospace'),
+      computed,
+    };
+  };
+
+  const fontKeyframes = [
+    { fontFamily: PROBE_LIST, offset: 0 },
+    { fontFamily: PROBE_LIST, offset: 1 },
+  ];
+
+  await test('P1 Element.animate filters font-family keyframes', async () => {
+    if (typeof Element.prototype.animate !== 'function') {
+      return { status: 'SKIP', reason: 'Web Animations Element.animate unsupported' };
+    }
+    const element = makeElement();
+    const animation = element.animate(fontKeyframes, {
+      duration: 1000,
+      fill: 'both',
+    });
+    try {
+      animation.pause();
+      await animation.ready;
+      animation.currentTime = 500;
+      return checkAnimatedFont(element);
+    } finally {
+      animation.cancel();
+    }
+  });
+
+  await test('P2 KeyframeEffect.setKeyframes filters font-family', async () => {
+    if (typeof KeyframeEffect === 'undefined' ||
+        typeof KeyframeEffect.prototype.setKeyframes !== 'function' ||
+        typeof Animation === 'undefined') {
+      return { status: 'SKIP', reason: 'KeyframeEffect API unsupported' };
+    }
+    const element = makeElement();
+    const effect = new KeyframeEffect(element, [], {
+      duration: 1000,
+      fill: 'both',
+    });
+    const animation = new Animation(effect, document.timeline);
+    try {
+      animation.pause();
+      await animation.ready;
+      effect.setKeyframes(fontKeyframes);
+      animation.currentTime = 500;
+      return checkAnimatedFont(element);
+    } finally {
+      animation.cancel();
+    }
+  });
+
   // Allow pending mutation/load callbacks to settle before cleanup.
   await wait(50);
   const passed = results.filter(item => item.status === 'PASS').length;
