@@ -39,6 +39,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     const cssWideKeywords = new Set([
       'inherit', 'initial', 'unset', 'revert', 'revert-layer',
     ]);
+    const animationFontStyle = win.document.createElement('span').style;
 
     // Web fonts declared by the page are not installed system fonts and must
     // remain usable even when their family names are absent from the allowlist.
@@ -83,11 +84,9 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     }
 
     const filterFontShorthand = (value: string) => {
-      const match = value.match(/^(.*?\b(?:(?:\d+(?:\.\d+)?|\.\d+)(?:px|pt|pc|in|cm|mm|q|em|rem|ex|ch|vw|vh|vmin|vmax)|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|larger|smaller)(?:\s*\/\s*(?:normal|(?:\d+(?:\.\d+)?|\.\d+)(?:%|[a-z]+)?))?\s+)(.+)$/i);
-      if (!match) return value;
-
-      const family = filterFontFamilies(match[2]);
-      return family === match[2] ? value : `${match[1]}${family}`;
+      animationFontStyle.removeProperty('font');
+      animationFontStyle.setProperty('font', value);
+      return animationFontStyle.getPropertyValue('font') || value;
     };
 
     const filterAnimationValue = (key: string, value: any) => {
