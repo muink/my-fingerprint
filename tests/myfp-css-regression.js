@@ -10,6 +10,7 @@
   const PROBE = '__myfp_probe_not_allowed__';
   const PROBE_LIST = `"${PROBE}", monospace`;
   const CSS_RULE = `.myfp-probe { font-family: ${PROBE_LIST}; }`;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
   const results = [];
   const objectUrls = [];
   const root = document.createElement('div');
@@ -33,6 +34,27 @@
 
   function readRule(rule) {
     return checkFontValue(rule?.style, null);
+  }
+
+  function makeSvgText() {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    const text = document.createElementNS(SVG_NS, 'text');
+    svg.appendChild(text);
+    return { svg, text };
+  }
+
+  function checkSvgFontFamily(element, checkComputed = true) {
+    const declaration = element?.getAttribute('font-family') ?? '';
+    const computed = element && checkComputed ? getComputedStyle(element).fontFamily : '';
+    const joined = `${declaration} ${computed}`.toLowerCase();
+    return {
+      pass: !!declaration &&
+        !joined.includes(PROBE.toLowerCase()) &&
+        declaration.toLowerCase().includes('monospace') &&
+        (!checkComputed || computed.toLowerCase().includes('monospace')),
+      declaration,
+      computed: computed || undefined,
+    };
   }
 
   async function test(name, callback) {
@@ -641,6 +663,106 @@
     shadow.setHTMLUnsafe(inlineHTML);
     const element = shadow.querySelector('.myfp-inline-probe');
     return checkFontValue(element?.style, element);
+  });
+
+  // K. SVG font-family presentation attributes.
+  await test('K1 SVG setAttribute filters font-family immediately', () => {
+    const { svg, text } = makeSvgText();
+    root.appendChild(svg);
+    text.setAttribute('font-family', PROBE_LIST);
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K2 SVG setAttributeNS filters font-family immediately', () => {
+    const { svg, text } = makeSvgText();
+    root.appendChild(svg);
+    text.setAttributeNS(null, 'font-family', PROBE_LIST);
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K3 SVG setAttributeNode filters font-family', () => {
+    const { svg, text } = makeSvgText();
+    const attribute = document.createAttribute('font-family');
+    attribute.value = PROBE_LIST;
+    text.setAttributeNode(attribute);
+    root.appendChild(svg);
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K4 attached SVG Attr.value changes are filtered immediately', () => {
+    const { svg, text } = makeSvgText();
+    root.appendChild(svg);
+    text.setAttribute('font-family', 'monospace');
+    text.getAttributeNode('font-family').value = PROBE_LIST;
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K5 SVG inserted through innerHTML is filtered', () => {
+    const host = makeElement();
+    host.innerHTML = `<svg xmlns="${SVG_NS}"><text font-family="${PROBE_LIST.replaceAll('"', '&quot;')}"></text></svg>`;
+    return checkSvgFontFamily(host.querySelector('svg text'));
+  });
+
+  await test('K6 DOMParser filters detached SVG XML attributes', () => {
+    const parsed = new DOMParser().parseFromString(
+      `<svg xmlns="${SVG_NS}"><text font-family="${PROBE_LIST.replaceAll('"', '&quot;')}"/></svg>`,
+      'image/svg+xml'
+    );
+    return checkSvgFontFamily(parsed.querySelector('text'), false);
+  });
+
+  await test('K7 Range.createContextualFragment filters SVG attributes', () => {
+    const host = makeElement();
+    const range = document.createRange();
+    range.selectNodeContents(host);
+    const fragment = range.createContextualFragment(
+      `<svg xmlns="${SVG_NS}"><text font-family="${PROBE_LIST.replaceAll('"', '&quot;')}"></text></svg>`
+    );
+    return checkSvgFontFamily(fragment.querySelector('text'), false);
+  });
+
+  await test('K8 appended SVG subtree filters attributes before insertion', () => {
+    const { svg, text } = makeSvgText();
+    const attribute = document.createAttribute('font-family');
+    attribute.value = PROBE_LIST;
+    text.attributes.setNamedItem(attribute);
+    root.appendChild(svg);
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K9 MutationObserver filters SVG NamedNodeMap changes', async () => {
+    const { svg, text } = makeSvgText();
+    root.appendChild(svg);
+    const attribute = document.createAttribute('font-family');
+    attribute.value = PROBE_LIST;
+    text.attributes.setNamedItem(attribute);
+    await wait(0);
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K10 SVG parsed inside template.content is filtered on insertion', () => {
+    const template = document.createElement('template');
+    template.innerHTML = `<svg xmlns="${SVG_NS}"><text font-family="${PROBE_LIST.replaceAll('"', '&quot;')}"></text></svg>`;
+    const text = template.content.querySelector('text');
+    root.appendChild(template.content);
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K11 SVG restores a Web Font declared after first use', () => {
+    const family = `__myfp_svg_webfont_${Date.now()}`;
+    const { svg, text } = makeSvgText();
+    root.appendChild(svg);
+    text.setAttribute('font-family', `"${family}", monospace`);
+    const before = text.getAttribute('font-family');
+
+    makeStyle(`@font-face { font-family: "${family}"; src: url(data:font/woff2;base64,d09GMgABAAAAAA==); }`);
+    const after = text.getAttribute('font-family');
+    return {
+      pass: !before.toLowerCase().includes(family.toLowerCase()) &&
+        after.toLowerCase().includes(family.toLowerCase()),
+      before,
+      after,
+    };
   });
 
   // Allow pending mutation/load callbacks to settle before cleanup.
