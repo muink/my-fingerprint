@@ -85,21 +85,16 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     const filterAnimationKeyframes = (keyframes: any): any => {
       if (!keyframes || typeof keyframes !== 'object') return keyframes;
 
-      const filterFrame = (frame: any) => {
+      const filterFontKey = (key: string) =>
+        key.replace(/[A-Z]/g, (char) => `-${char.toLowerCase()}`).toLowerCase() === 'font-family';
+
+      const filterSequenceFrame = (frame: any) => {
         if (!frame || typeof frame !== 'object') return frame;
 
         const filtered = { ...frame };
         for (const key of Object.keys(filtered)) {
-          const property = key.replace(/[A-Z]/g, (char) => `-${char.toLowerCase()}`).toLowerCase();
-          if (property !== 'font-family') continue;
-
-          const value = filtered[key];
-          if (typeof value === 'string') {
-            filtered[key] = filterFontFamilies(value);
-          } else if (Array.isArray(value)) {
-            filtered[key] = value.map((item) =>
-              typeof item === 'string' ? filterFontFamilies(item) : item
-            );
+          if (filterFontKey(key) && typeof filtered[key] === 'string') {
+            filtered[key] = filterFontFamilies(filtered[key]);
           }
         }
         return filtered;
@@ -107,10 +102,23 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
 
       if (Array.isArray(keyframes) ||
           (typeof keyframes[Symbol.iterator] === 'function' && typeof keyframes !== 'string')) {
-        return Array.from(keyframes, filterFrame);
+        return Array.from(keyframes, filterSequenceFrame);
       }
 
-      return filterFrame(keyframes);
+      // Property-indexed keyframes store each property's values as a sequence.
+      const filtered = { ...keyframes };
+      for (const key of Object.keys(filtered)) {
+        if (!filterFontKey(key)) continue;
+        const value = filtered[key];
+        if (typeof value === 'string') {
+          filtered[key] = filterFontFamilies(value);
+        } else if (Array.isArray(value)) {
+          filtered[key] = value.map((item) =>
+            typeof item === 'string' ? filterFontFamilies(item) : item
+          );
+        }
+      }
+      return filtered;
     };
 
     const animationElementPrototype = win.Element?.prototype;
