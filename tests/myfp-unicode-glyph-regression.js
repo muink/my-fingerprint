@@ -3,8 +3,8 @@
  * Run in the page DevTools console with font spoofing enabled.
  *
  * Preconditions:
- *   - Georgia is allowlisted.
- *   - Segoe UI is installed/supported but NOT allowlisted.
+ *   - Segoe UI is installed and would be usable if temporarily allowlisted.
+ *   - Segoe UI is supported but NOT allowlisted.
  *   - Reload the page after changing the extension configuration.
  *
  * The blocked family must resolve to the same fallback as the explicit monospace baseline,
