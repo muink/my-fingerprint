@@ -765,6 +765,80 @@
     };
   });
 
+  // L. SVG text measurement APIs must use the filtered font, not the blocked family.
+  const makeMetricText = (fontFamily) => {
+    const { svg, text } = makeSvgText();
+    svg.setAttribute('width', '500');
+    svg.setAttribute('height', '100');
+    text.setAttribute('x', '0');
+    text.setAttribute('y', '60');
+    text.setAttribute('font-size', '32');
+    text.textContent = 'Hamburgefontsiv 0123456789';
+    text.setAttribute('font-family', fontFamily);
+    root.appendChild(svg);
+    return text;
+  };
+
+  const compareMetric = (name, read) => {
+    const filtered = makeMetricText(PROBE_LIST);
+    const baseline = makeMetricText('monospace');
+    const actual = read(filtered);
+    const expected = read(baseline);
+    const pass = Object.keys(expected).every((key) =>
+      typeof expected[key] === 'number'
+        ? Math.abs(actual[key] - expected[key]) < 0.01
+        : actual[key] === expected[key]
+    );
+    return { pass, actual, expected };
+  };
+
+  await test('L1 SVG getComputedTextLength/getSubStringLength use filtered font', () => {
+    if (typeof SVGTextContentElement === 'undefined' ||
+        typeof SVGTextContentElement.prototype.getComputedTextLength !== 'function' ||
+        typeof SVGTextContentElement.prototype.getSubStringLength !== 'function') {
+      return { status: 'SKIP', reason: 'SVG text measurement APIs unsupported' };
+    }
+    return compareMetric('text-length', (text) => ({
+      length: text.getComputedTextLength(),
+      substringLength: text.getSubStringLength(0, text.textContent.length),
+    }));
+  });
+
+  await test('L2 SVG getBBox/getExtentOfChar use filtered font', () => {
+    if (typeof SVGGraphicsElement === 'undefined' ||
+        typeof SVGGraphicsElement.prototype.getBBox !== 'function' ||
+        typeof SVGTextContentElement === 'undefined' ||
+        typeof SVGTextContentElement.prototype.getExtentOfChar !== 'function') {
+      return { status: 'SKIP', reason: 'SVG geometry APIs unsupported' };
+    }
+    return compareMetric('text-bounds', (text) => {
+      const box = text.getBBox();
+      const extent = text.getExtentOfChar(0);
+      return {
+        x: box.x, y: box.y, width: box.width, height: box.height,
+        charX: extent.x, charY: extent.y, charWidth: extent.width, charHeight: extent.height,
+      };
+    });
+  });
+
+  await test('L3 SVG character positions and rotation use filtered font', () => {
+    if (typeof SVGTextContentElement === 'undefined' ||
+        typeof SVGTextContentElement.prototype.getStartPositionOfChar !== 'function' ||
+        typeof SVGTextContentElement.prototype.getEndPositionOfChar !== 'function' ||
+        typeof SVGTextContentElement.prototype.getRotationOfChar !== 'function') {
+      return { status: 'SKIP', reason: 'SVG character geometry APIs unsupported' };
+    }
+    return compareMetric('character-geometry', (text) => {
+      const start = text.getStartPositionOfChar(0);
+      const end = text.getEndPositionOfChar(0);
+      return {
+        startX: start.x, startY: start.y,
+        endX: end.x, endY: end.y,
+        rotation: text.getRotationOfChar(0),
+      };
+    });
+  });
+
   // Allow pending mutation/load callbacks to settle before cleanup.
   await wait(50);
   const passed = results.filter(item => item.status === 'PASS').length;
