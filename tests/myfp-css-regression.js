@@ -1040,6 +1040,47 @@
     }
   });
 
+  await test('P3 KeyframeEffect constructor filters initial font-family keyframes', async () => {
+    if (typeof KeyframeEffect === 'undefined' || typeof Animation === 'undefined') {
+      return { status: 'SKIP', reason: 'KeyframeEffect API unsupported' };
+    }
+    const element = makeElement();
+    const effect = new KeyframeEffect(element, fontKeyframes, {
+      duration: 1000,
+      fill: 'both',
+    });
+    const animation = new Animation(effect, document.timeline);
+    try {
+      animation.pause();
+      await animation.ready;
+      animation.currentTime = 500;
+      return checkAnimatedFont(element);
+    } finally {
+      animation.cancel();
+    }
+  });
+
+  await test('P4 Element.animate filters property-indexed fontFamily keyframes', async () => {
+    if (typeof Element.prototype.animate !== 'function') {
+      return { status: 'SKIP', reason: 'Web Animations Element.animate unsupported' };
+    }
+    const element = makeElement();
+    const animation = element.animate({
+      fontFamily: [PROBE_LIST, PROBE_LIST],
+    }, {
+      duration: 1000,
+      fill: 'both',
+    });
+    try {
+      animation.pause();
+      await animation.ready;
+      animation.currentTime = 500;
+      return checkAnimatedFont(element);
+    } finally {
+      animation.cancel();
+    }
+  });
+
   // Allow pending mutation/load callbacks to settle before cleanup.
   await wait(50);
   const passed = results.filter(item => item.status === 'PASS').length;
