@@ -65,12 +65,13 @@
     const element = document.createElement(wrapped ? 'div' : 'span');
     element.textContent = sample;
     element.style.cssText = [
-      `font-family: "${family}"`,
+      `font-family: ${family}`,
       `font-size: ${SIZE}px`,
       'font-weight: 400',
       'font-style: normal',
       'line-height: 1.25',
       'letter-spacing: 0.2px',
+      'position:absolute;left:0;top:0;',
       wrapped
         ? 'display:block;width:240px;white-space:normal;overflow-wrap:normal;'
         : 'display:inline-block;white-space:pre;',
