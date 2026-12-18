@@ -3,7 +3,7 @@
  * Run in the page DevTools console with font spoofing enabled.
  *
  * Preconditions:
- *   - Segoe UI is installed/supported but is NOT in the font allowlist.
+ *   - Courier New is installed/supported but is NOT in the font allowlist.
  *   - Reload the page after changing the extension configuration.
  *
  * The tests verify that unicode-range does not bypass local() source filtering.
@@ -11,9 +11,9 @@
 (async () => {
   'use strict';
 
-  const BLOCKED_FONT = 'Segoe UI';
+  const BLOCKED_FONT = 'Courier New';
   const SECOND_BLOCKED_FONT = '__myfp_blocked_local_candidate__';
-  const ALLOWED_FONT = 'Georgia';
+  const ALLOWED_FONT = 'Times New Roman';
   const ROBOTO =
     'https://fonts.gstatic.com/s/roboto/v30/KFOmCnqEu92Fr1Mu4mxK.woff2';
   const prefix = `__myfp_unicode_range_${Date.now()}`;

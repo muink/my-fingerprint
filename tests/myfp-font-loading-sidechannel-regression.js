@@ -2,7 +2,7 @@
 // Scope: FontFaceSet.check(), FontFaceSet.load(), and Resource Timing.
 // Run in a fresh blank page with font spoofing enabled.
 // Preconditions:
-//   - Segoe UI is in the active blocked-font list.
+//   - Courier New is in the active blocked-font list.
 //   - Reload the page after changing the extension configuration.
 //   - Run once per browser. FontFaceSet.check() is recorded, not treated as
 //     an installed-font check: it reports pending FontFaceSet loads, not OS font availability.
@@ -11,7 +11,7 @@
   'use strict';
 
   const fonts = document.fonts;
-  const BLOCKED_FONT = 'Segoe UI';
+  const BLOCKED_FONT = 'Courier New';
   const ROBOTO =
     'https://fonts.gstatic.com/s/roboto/v30/KFOmCnqEu92Fr1Mu4mxK.woff2';
   const PREFIX = `__myfp_font_loading_${Date.now()}_`;

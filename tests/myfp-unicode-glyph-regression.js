@@ -3,18 +3,18 @@
  * Run in the page DevTools console with font spoofing enabled.
  *
  * Preconditions:
- *   - Segoe UI is installed and would be usable if temporarily allowlisted.
- *   - Segoe UI is supported but NOT allowlisted.
+ *   - Courier New is installed and would be usable if temporarily allowlisted.
+ *   - Courier New is supported but NOT allowlisted.
  *   - Reload the page after changing the extension configuration.
  *
- * The blocked family must resolve to the same fallback as the explicit monospace baseline,
+ * The blocked family must resolve to the same fallback as the explicit sans-serif baseline,
  * including for Unicode sequences that may require glyph fallback.
  */
 (async () => {
   'use strict';
 
-  const BLOCKED_FONT = 'Segoe UI';
-  const BASELINE_FONT = 'monospace';
+  const BLOCKED_FONT = 'Courier New';
+  const BASELINE_FONT = 'sans-serif';
   const SIZE = 40;
   const SAMPLES = [
     ['Latin control', 'Hamburgefontsiv 012345'],

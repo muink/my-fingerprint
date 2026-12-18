@@ -4,7 +4,7 @@
  * Run in the page DevTools console with font spoofing enabled.
  *
  * Preconditions:
- *   - Segoe UI is installed and NOT in the active font allowlist.
+ *   - Courier New is installed, differs from sans-serif, and is NOT in the active font allowlist.
  *   - Reload the page after changing the extension configuration.
  *
  * Compares all exposed TextMetrics fields and pixel output for fillText/strokeText.
@@ -12,8 +12,8 @@
 (async () => {
   'use strict';
 
-  const BLOCKED_FONT = 'Segoe UI';
-  const BASELINE_FONT = 'monospace';
+  const BLOCKED_FONT = 'Courier New';
+  const BASELINE_FONT = 'sans-serif';
   const FONT_SIZE = 40;
   const WIDTH = 720;
   const HEIGHT = 128;
