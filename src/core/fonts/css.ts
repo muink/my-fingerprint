@@ -83,7 +83,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     }
 
     const filterFontShorthand = (value: string) => {
-      const match = value.match(/^(.*?\\b(?:(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px|pt|pc|in|cm|mm|q|em|rem|ex|ch|vw|vh|vmin|vmax)|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|larger|smaller)(?:\\s*\\/\\s*(?:normal|(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:%|[a-z]+)?))?\\s+)(.+)$/i);
+      const match = value.match(/^(.*?\b(?:(?:\d+(?:\.\d+)?|\.\d+)(?:px|pt|pc|in|cm|mm|q|em|rem|ex|ch|vw|vh|vmin|vmax)|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|larger|smaller)(?:\s*\/\s*(?:normal|(?:\d+(?:\.\d+)?|\.\d+)(?:%|[a-z]+)?))?\s+)(.+)$/i);
       if (!match) return value;
 
       const family = filterFontFamilies(match[2]);
