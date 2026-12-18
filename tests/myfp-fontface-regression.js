@@ -5,15 +5,14 @@
  *
  * Required test configuration:
  *   font protection enabled
- *   allowlist: ["Times New Roman"]             (must be non-empty)
- *   supported: include "Times New Roman" and "Courier New"
- *   Courier New must NOT be in allowlist
+ *   allowlist: includes the fixture's allowedFont (must be non-empty)
+ *   supported: includes both fixture fonts
+ *   fixture's blockedFont must NOT be in allowlist
  *
  * Before running:
  *   1. Apply the configuration and reload the test page.
  *   2. Confirm the extension's font hook is active (coreHooked === true).
- *   3. Confirm Courier New is installed/available on this test system.
- *      It was previously verified as loadable when temporarily allowlisted.
+ *   3. Run myfp-font-environment-setup.js on this origin first, with font protection disabled.
  *
  * This script intentionally does NOT test document.fonts / FontFaceSet APIs.
  * Those belong in a separate test script.
@@ -21,8 +20,12 @@
 (async () => {
   'use strict';
 
-  const ALLOWED_FONT = 'Times New Roman';
-  const BLOCKED_FONT = 'Courier New';
+  const fontFixture = JSON.parse(localStorage.getItem('__myfp_font_fixture') || 'null');
+  if (!fontFixture?.allowedFont || !fontFixture?.blockedFont) {
+    throw new Error('Missing font fixture. Run myfp-font-environment-setup.js on this origin with font protection disabled first.');
+  }
+  const ALLOWED_FONT = fontFixture.allowedFont;
+  const BLOCKED_FONT = fontFixture.blockedFont;
   const PREFIX = `__myfp_ff_${Date.now()}_`;
   const emptyWoff2Base64 = "d09GMgABAAAAAAHIAAoAAAAABMgAAAF+AAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAAgjoKKD4LBAABNgIkAwQEIAWDLQckGyYEyJ4D7uwQQ3N4OR5Z/PGykGuzrywentba+zO7i5hUmqYrAa80ukkJJqFeDogm8lq16e084xHyQPVmeRwWBa6ldRerIkxchEkypz4kSxb69DdfG+djAr3zQFMcCzsPpA0453kCCS2u8+wv/kIfEP/ubBxLY3mlJZaWl5LjdUERJ7hWkl4SXPF6fFmKNpIqYy568aztyYm+dUioGeLH/RGQRxFmARkZkwCWCYFJilEkSVDX/g8IiIq7LUBCQivaAQVIRdFRdhU79Mj2+WZv80ezAALB323v1vhv7SjA6+XL4ZqOYjE10SqB4JBmnChQcwIAANHFgWpIz9/a6VGA0I4ASaVdgGyCCqDQbgFAaVoKoNJukxBFmzBorCDptA+yVW9QGPQBpYafXRmM/ALk+5P/XxmtROUSh17AFQ8jRblUkaY1T5vGCysmHNLi7ORhNtl6COam856OWg2TfoiFPAFWYXN6u92b3dxtnZ3SnBqvtwwvvd0EdYPCizhEBAAA";
   const dataUrl = `data:font/woff2;base64,${emptyWoff2Base64}`;

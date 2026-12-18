@@ -1,10 +1,15 @@
 // my-fingerprint — Worker FontFace / FontFaceSet regression
 // Run in the page DevTools console with font spoofing enabled.
-// Requires Times New Roman to be installed and allowlisted, and Courier New supported but not allowlisted.
+// Run myfp-font-environment-setup.js on this origin first, with font protection disabled.
+// The fixture's allowedFont must be allowlisted; blockedFont must be supported but not allowlisted.
 
 (async () => {
-  const ALLOWED_FONT = 'Times New Roman';
-  const BLOCKED_FONT = 'Courier New';
+  const fontFixture = JSON.parse(localStorage.getItem('__myfp_font_fixture') || 'null');
+  if (!fontFixture?.allowedFont || !fontFixture?.blockedFont) {
+    throw new Error('Missing font fixture. Run myfp-font-environment-setup.js on this origin with font protection disabled first.');
+  }
+  const ALLOWED_FONT = fontFixture.allowedFont;
+  const BLOCKED_FONT = fontFixture.blockedFont;
 
   const source = `
     self.onmessage = async () => {

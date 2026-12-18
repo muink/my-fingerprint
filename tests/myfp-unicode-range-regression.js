@@ -3,7 +3,8 @@
  * Run in the page DevTools console with font spoofing enabled.
  *
  * Preconditions:
- *   - Courier New is installed/supported but is NOT in the font allowlist.
+ *   - The fixture's blockedFont is installed/supported but NOT in the font allowlist.
+ *   - Run myfp-font-environment-setup.js on this origin first, with font protection disabled.
  *   - Reload the page after changing the extension configuration.
  *
  * The tests verify that unicode-range does not bypass local() source filtering.
@@ -11,9 +12,13 @@
 (async () => {
   'use strict';
 
-  const BLOCKED_FONT = 'Courier New';
+  const fontFixture = JSON.parse(localStorage.getItem('__myfp_font_fixture') || 'null');
+  if (!fontFixture?.allowedFont || !fontFixture?.blockedFont) {
+    throw new Error('Missing font fixture. Run myfp-font-environment-setup.js on this origin with font protection disabled first.');
+  }
+  const BLOCKED_FONT = fontFixture.blockedFont;
   const SECOND_BLOCKED_FONT = '__myfp_blocked_local_candidate__';
-  const ALLOWED_FONT = 'Times New Roman';
+  const ALLOWED_FONT = fontFixture.allowedFont;
   const ROBOTO =
     'https://fonts.gstatic.com/s/roboto/v30/KFOmCnqEu92Fr1Mu4mxK.woff2';
   const prefix = `__myfp_unicode_range_${Date.now()}`;

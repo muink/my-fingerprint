@@ -5,8 +5,9 @@
  * Preconditions:
  *   - My Fingerprint is enabled and window.my_fingerprint?.hooked === true.
  *   - Font spoofing is enabled (fp.other.font is not the default mode).
- *   - Times New Roman is in action.fonts.allowlist.
- *   - Courier New is in action.fonts.supported and is NOT in the allowlist.
+ *   - The fixture's allowedFont is in action.fonts.allowlist.
+ *   - The fixture's blockedFont is supported and NOT in the allowlist.
+ *   - Run myfp-font-environment-setup.js on this origin first (with font protection disabled).
  *   - Reload the page after changing the extension configuration.
  *
  * The probe family must NOT be in the configured font allowlist.
@@ -30,8 +31,12 @@
     };
   }
 
-  const ALLOWED_FONT = 'Times New Roman';
-  const BLOCKED_FONT = 'Courier New';
+  const fontFixture = JSON.parse(localStorage.getItem('__myfp_font_fixture') || 'null');
+  if (!fontFixture?.allowedFont || !fontFixture?.blockedFont) {
+    throw new Error('Missing font fixture. Run myfp-font-environment-setup.js on this origin with font protection disabled first.');
+  }
+  const ALLOWED_FONT = fontFixture.allowedFont;
+  const BLOCKED_FONT = fontFixture.blockedFont;
   const GENERIC_FONT = 'sans-serif';
 
   const allowed = measure(`"${ALLOWED_FONT}"`);

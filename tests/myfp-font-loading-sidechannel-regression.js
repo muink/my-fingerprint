@@ -1,8 +1,9 @@
 // my-fingerprint — Font Loading API / Resource Timing side-channel regression
 // Scope: FontFaceSet.check(), FontFaceSet.load(), and Resource Timing.
-// Run in a fresh blank page with font spoofing enabled.
+// Run on a fresh same-origin page with font spoofing enabled, after the setup fixture has been created.
 // Preconditions:
-//   - Courier New is in the active blocked-font list.
+//   - Run myfp-font-environment-setup.js on this origin first (with font protection disabled).
+//   - The fixture's blockedFont is in the active blocked-font list.
 //   - Reload the page after changing the extension configuration.
 //   - Run once per browser. FontFaceSet.check() is recorded, not treated as
 //     an installed-font check: it reports pending FontFaceSet loads, not OS font availability.
@@ -11,7 +12,11 @@
   'use strict';
 
   const fonts = document.fonts;
-  const BLOCKED_FONT = 'Courier New';
+  const fontFixture = JSON.parse(localStorage.getItem('__myfp_font_fixture') || 'null');
+  if (!fontFixture?.allowedFont || !fontFixture?.blockedFont) {
+    throw new Error('Missing font fixture. Run myfp-font-environment-setup.js on this origin with font protection disabled first.');
+  }
+  const BLOCKED_FONT = fontFixture.blockedFont;
   const ROBOTO =
     'https://fonts.gstatic.com/s/roboto/v30/KFOmCnqEu92Fr1Mu4mxK.woff2';
   const PREFIX = `__myfp_font_loading_${Date.now()}_`;

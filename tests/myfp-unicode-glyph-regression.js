@@ -3,8 +3,8 @@
  * Run in the page DevTools console with font spoofing enabled.
  *
  * Preconditions:
- *   - Courier New is installed and would be usable if temporarily allowlisted.
- *   - Courier New is supported but NOT allowlisted.
+ *   - The fixture's blockedFont is installed/supported but NOT allowlisted.
+ *   - Run myfp-font-environment-setup.js on this origin first, with font protection disabled.
  *   - Reload the page after changing the extension configuration.
  *
  * The blocked family must resolve to the same fallback as the explicit sans-serif baseline,
@@ -13,7 +13,11 @@
 (async () => {
   'use strict';
 
-  const BLOCKED_FONT = 'Courier New';
+  const fontFixture = JSON.parse(localStorage.getItem('__myfp_font_fixture') || 'null');
+  if (!fontFixture?.allowedFont || !fontFixture?.blockedFont) {
+    throw new Error('Missing font fixture. Run myfp-font-environment-setup.js on this origin with font protection disabled first.');
+  }
+  const BLOCKED_FONT = fontFixture.blockedFont;
   const BASELINE_FONT = 'sans-serif';
   const SIZE = 40;
   const SAMPLES = [
