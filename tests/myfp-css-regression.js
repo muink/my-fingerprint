@@ -508,6 +508,141 @@
     return readRule(style.sheet.cssRules[0]);
   });
 
+  // J. Inline style attributes created by HTML parsing and fragment insertion.
+  const inlineHTML = `<span class="myfp-inline-probe" style="font-family: &quot;${PROBE}&quot;, monospace">inline probe</span>`;
+
+  await test('J1 Element.innerHTML filters parsed inline styles immediately', () => {
+    const host = makeElement();
+    host.innerHTML = inlineHTML;
+    const element = host.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J2 insertAdjacentHTML filters parsed inline styles immediately', () => {
+    const host = makeElement();
+    host.insertAdjacentHTML('beforeend', inlineHTML);
+    const element = host.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J3 DOMParser filters detached HTML inline styles', () => {
+    const parsed = new DOMParser().parseFromString(inlineHTML, 'text/html');
+    const element = parsed.querySelector('.myfp-inline-probe');
+    const detached = checkFontValue(element?.style, null);
+    root.appendChild(element);
+    const inserted = checkFontValue(element?.style, element);
+    return {
+      pass: detached.pass && inserted.pass,
+      detached,
+      inserted,
+    };
+  });
+
+  await test('J4 Range.createContextualFragment filters inline styles immediately', () => {
+    if (typeof Range.prototype.createContextualFragment !== 'function') {
+      return { status: 'SKIP', reason: 'createContextualFragment unsupported' };
+    }
+    const host = makeElement();
+    const range = document.createRange();
+    range.selectNodeContents(host);
+    const fragment = range.createContextualFragment(inlineHTML);
+    const element = fragment.querySelector('.myfp-inline-probe');
+    const detached = checkFontValue(element?.style, null);
+    host.appendChild(fragment);
+    const inserted = checkFontValue(element?.style, element);
+    return {
+      pass: detached.pass && inserted.pass,
+      detached,
+      inserted,
+    };
+  });
+
+  await test('J5 setHTMLUnsafe filters parsed inline styles immediately', () => {
+    if (typeof Element.prototype.setHTMLUnsafe !== 'function') {
+      return { status: 'SKIP', reason: 'setHTMLUnsafe unsupported' };
+    }
+    const host = makeElement();
+    host.setHTMLUnsafe(inlineHTML);
+    const element = host.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J6 appendChild filters style attributes before insertion', () => {
+    const host = makeElement();
+    const element = document.createElement('span');
+    const attribute = document.createAttribute('style');
+    attribute.value = `font-family: ${PROBE_LIST};`;
+    element.setAttributeNode(attribute);
+    host.appendChild(element);
+    return checkFontValue(element.style, element);
+  });
+
+  await test('J7 ParentNode.append filters style attributes before insertion', () => {
+    const host = makeElement();
+    const element = document.createElement('span');
+    const attribute = document.createAttribute('style');
+    attribute.value = `font-family: ${PROBE_LIST};`;
+    element.setAttributeNode(attribute);
+    host.append(element);
+    return checkFontValue(element.style, element);
+  });
+
+  await test('J8 Range.insertNode filters style attributes before insertion', () => {
+    const host = makeElement();
+    const element = document.createElement('span');
+    const attribute = document.createAttribute('style');
+    attribute.value = `font-family: ${PROBE_LIST};`;
+    element.setAttributeNode(attribute);
+    const range = document.createRange();
+    range.selectNodeContents(host);
+    range.collapse(false);
+    range.insertNode(element);
+    return checkFontValue(element.style, element);
+  });
+
+  await test('J9 Element.outerHTML filters parsed inline styles immediately', () => {
+    const marker = makeElement('i');
+    marker.outerHTML = inlineHTML;
+    const element = root.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J10 template.content insertion filters inline styles', () => {
+    const host = makeElement();
+    const template = document.createElement('template');
+    template.innerHTML = inlineHTML;
+    const element = template.content.querySelector('.myfp-inline-probe');
+    host.append(template.content);
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J11 ShadowRoot.innerHTML filters inline styles', () => {
+    const host = makeElement();
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = inlineHTML;
+    const element = shadow.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J12 closed ShadowRoot.innerHTML filters inline styles', () => {
+    const host = makeElement();
+    const shadow = host.attachShadow({ mode: 'closed' });
+    shadow.innerHTML = inlineHTML;
+    const element = shadow.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J13 ShadowRoot.setHTMLUnsafe filters inline styles', () => {
+    const host = makeElement();
+    const shadow = host.attachShadow({ mode: 'open' });
+    if (typeof shadow.setHTMLUnsafe !== 'function') {
+      return { status: 'SKIP', reason: 'ShadowRoot.setHTMLUnsafe unsupported' };
+    }
+    shadow.setHTMLUnsafe(inlineHTML);
+    const element = shadow.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
   // Allow pending mutation/load callbacks to settle before cleanup.
   await wait(50);
   const passed = results.filter(item => item.status === 'PASS').length;
