@@ -82,6 +82,66 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       return result;
     }
 
+    const filterAnimationKeyframes = (keyframes: any): any => {
+      if (!keyframes || typeof keyframes !== 'object') return keyframes;
+
+      const filterFrame = (frame: any) => {
+        if (!frame || typeof frame !== 'object') return frame;
+
+        const filtered = { ...frame };
+        for (const key of Object.keys(filtered)) {
+          const property = key.replace(/[A-Z]/g, (char) => `-${char.toLowerCase()}`).toLowerCase();
+          if (property !== 'font-family') continue;
+
+          const value = filtered[key];
+          if (typeof value === 'string') {
+            filtered[key] = filterFontFamilies(value);
+          } else if (Array.isArray(value)) {
+            filtered[key] = value.map((item) =>
+              typeof item === 'string' ? filterFontFamilies(item) : item
+            );
+          }
+        }
+        return filtered;
+      };
+
+      if (Array.isArray(keyframes) ||
+          (typeof keyframes[Symbol.iterator] === 'function' && typeof keyframes !== 'string')) {
+        return Array.from(keyframes, filterFrame);
+      }
+
+      return filterFrame(keyframes);
+    };
+
+    const elementPrototype = win.Element?.prototype;
+    if (elementPrototype && typeof elementPrototype.animate === 'function') {
+      useProxy(elementPrototype, 'animate', {
+        apply(target, thisArg, args) {
+          args[0] = filterAnimationKeyframes(args[0]);
+          return Reflect.apply(target, thisArg, args);
+        }
+      });
+    }
+
+    const keyframeEffectPrototype = (win as any).KeyframeEffect?.prototype;
+    if (keyframeEffectPrototype) {
+      useProxy(keyframeEffectPrototype, 'setKeyframes', {
+        apply(target, thisArg, args) {
+          args[0] = filterAnimationKeyframes(args[0]);
+          return Reflect.apply(target, thisArg, args);
+        }
+      });
+    }
+
+    if (typeof (win as any).KeyframeEffect === 'function') {
+      useProxy(win as any, 'KeyframeEffect', {
+        construct(target, args, newTarget) {
+          if (args.length > 1) args[1] = filterAnimationKeyframes(args[1]);
+          return Reflect.construct(target, args, newTarget);
+        }
+      });
+    }
+
     const styleProto = win.CSSStyleDeclaration.prototype;
 
     useProxy(styleProto, 'setProperty', {
