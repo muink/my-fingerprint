@@ -27,8 +27,11 @@ export function installFontCanvas(ctx: FingerprintContext, allowSet: Set<string>
       const prefix = match[1].trim();
       const familyPart = match[2];
 
-      const families = splitCssList(familyPart)
-        .map(f => f.trim().replace(/^['"]+|['"]+$/g, ""));
+      const families = splitCssList(familyPart).map(value => {
+        const family = value.trim();
+        const quoted = /^(['"]).*\1$/.test(family);
+        return { name: family.replace(/^(['"])(.*)\1$/, '$2'), quoted };
+      });
 
       return { prefix, families };
     }
@@ -47,11 +50,17 @@ export function installFontCanvas(ctx: FingerprintContext, allowSet: Set<string>
           if (font) {
             const { prefix, families } = parseFontString(font);
             if (families.length === 0) return setter.call(thisArg, font);
-            const fs = families.filter(f => genericFamilies.has(f.toLowerCase()) || allowSet.has(f.toLowerCase()) || webFontFamilies.has(f.toLowerCase()));
+            const fs = families.filter(({ name, quoted }) =>
+              (!quoted && genericFamilies.has(name.toLowerCase())) ||
+              allowSet.has(name.toLowerCase()) ||
+              webFontFamilies.has(name.toLowerCase())
+            );
             if (fs.length === 0) {
-              fs.push('sans-serif')
+              fs.push({ name: 'sans-serif', quoted: false });
             }
-            args[0] = `${prefix} ${fs.map(f => `"${f}"`).join(',')}`;
+            args[0] = `${prefix} ${fs.map(({ name, quoted }) =>
+              !quoted && genericFamilies.has(name.toLowerCase()) ? name : `"${name}"`
+            ).join(',')}`;
             (thisArg as any)[fontSymbol] = font;
           }
           return setter.call(thisArg, args[0])

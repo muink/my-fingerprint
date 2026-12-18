@@ -1,31 +1,39 @@
 // my-fingerprint — Worker FontFace / FontFaceSet regression
 // Run in the page DevTools console with font spoofing enabled.
-// Requires Georgia to be installed and allowlisted, and Segoe UI supported but not allowlisted.
+// Run myfp-font-environment-setup.js on this origin first, with font protection disabled.
+// The fixture's allowedFont must be allowlisted; blockedFont must be supported but not allowlisted.
 
 (async () => {
+  const fontFixture = JSON.parse(localStorage.getItem('__myfp_font_fixture') || 'null');
+  if (!fontFixture?.allowedFont || !fontFixture?.blockedFont) {
+    throw new Error('Missing font fixture. Run myfp-font-environment-setup.js on this origin with font protection disabled first.');
+  }
+  const ALLOWED_FONT = fontFixture.allowedFont;
+  const BLOCKED_FONT = fontFixture.blockedFont;
+
   const source = `
     self.onmessage = async () => {
       const baseline = self.fonts.size;
-      const blocked = new FontFace('__myfp_worker_blocked__', 'local("Segoe UI")');
+      const blocked = new FontFace('__myfp_worker_blocked__', 'local("${BLOCKED_FONT}")');
       self.fonts.add(blocked);
 
       let blockedLoad = 'resolved';
       try { await blocked.load(); } catch { blockedLoad = 'rejected'; }
 
-      const allowed = new FontFace('__myfp_worker_allowed__', 'local("Georgia")');
+      const allowed = new FontFace('__myfp_worker_allowed__', 'local("${ALLOWED_FONT}")');
       let allowedLoad = 'rejected';
       try { await allowed.load(); allowedLoad = 'loaded'; } catch { }
       self.fonts.add(allowed);
 
       const visibleBlockedPlaceholder = [...self.fonts].some(face =>
-        face.family.toLowerCase() === 'segoe ui'
+        face.family.toLowerCase() === '${BLOCKED_FONT.toLowerCase()}'
       );
 
       let offscreenCanvasFiltered = null;
       if (typeof OffscreenCanvas === 'function') {
         const context = new OffscreenCanvas(100, 100).getContext('2d');
         if (context) {
-          context.font = '12pt "Segoe UI"';
+          context.font = '12pt "${BLOCKED_FONT}"';
           const blockedWidth = context.measureText('iiii WWWW 012345').width;
           context.font = '12pt sans-serif';
           const fallbackWidth = context.measureText('iiii WWWW 012345').width;
@@ -44,7 +52,7 @@
         manualAllowedRemoved: !self.fonts.has(allowed),
         publicSizeRestored: self.fonts.size === baseline,
         noPlaceholderLeak: ![...self.fonts].some(
-          face => face.family.toLowerCase() === 'segoe ui'
+          face => face.family.toLowerCase() === '${BLOCKED_FONT.toLowerCase()}'
         )
       };
       const clearRemovesManualFaces =

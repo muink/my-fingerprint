@@ -10,6 +10,7 @@
   const PROBE = '__myfp_probe_not_allowed__';
   const PROBE_LIST = `"${PROBE}", monospace`;
   const CSS_RULE = `.myfp-probe { font-family: ${PROBE_LIST}; }`;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
   const results = [];
   const objectUrls = [];
   const root = document.createElement('div');
@@ -33,6 +34,27 @@
 
   function readRule(rule) {
     return checkFontValue(rule?.style, null);
+  }
+
+  function makeSvgText() {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    const text = document.createElementNS(SVG_NS, 'text');
+    svg.appendChild(text);
+    return { svg, text };
+  }
+
+  function checkSvgFontFamily(element, checkComputed = true) {
+    const declaration = element?.getAttribute('font-family') ?? '';
+    const computed = element && checkComputed ? getComputedStyle(element).fontFamily : '';
+    const joined = `${declaration} ${computed}`.toLowerCase();
+    return {
+      pass: !!declaration &&
+        !joined.includes(PROBE.toLowerCase()) &&
+        declaration.toLowerCase().includes('monospace') &&
+        (!checkComputed || computed.toLowerCase().includes('monospace')),
+      declaration,
+      computed: computed || undefined,
+    };
   }
 
   async function test(name, callback) {
@@ -506,6 +528,580 @@
     host.appendChild(style);
     await nextFrame();
     return readRule(style.sheet.cssRules[0]);
+  });
+
+  // J. Inline style attributes created by HTML parsing and fragment insertion.
+  const inlineHTML = `<span class="myfp-inline-probe" style="font-family: &quot;${PROBE}&quot;, monospace">inline probe</span>`;
+
+  await test('J1 Element.innerHTML filters parsed inline styles immediately', () => {
+    const host = makeElement();
+    host.innerHTML = inlineHTML;
+    const element = host.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J2 insertAdjacentHTML filters parsed inline styles immediately', () => {
+    const host = makeElement();
+    host.insertAdjacentHTML('beforeend', inlineHTML);
+    const element = host.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J3 DOMParser filters detached HTML inline styles', () => {
+    const parsed = new DOMParser().parseFromString(inlineHTML, 'text/html');
+    const element = parsed.querySelector('.myfp-inline-probe');
+    const detached = checkFontValue(element?.style, null);
+    root.appendChild(element);
+    const inserted = checkFontValue(element?.style, element);
+    return {
+      pass: detached.pass && inserted.pass,
+      detached,
+      inserted,
+    };
+  });
+
+  await test('J4 Range.createContextualFragment filters inline styles immediately', () => {
+    if (typeof Range.prototype.createContextualFragment !== 'function') {
+      return { status: 'SKIP', reason: 'createContextualFragment unsupported' };
+    }
+    const host = makeElement();
+    const range = document.createRange();
+    range.selectNodeContents(host);
+    const fragment = range.createContextualFragment(inlineHTML);
+    const element = fragment.querySelector('.myfp-inline-probe');
+    const detached = checkFontValue(element?.style, null);
+    host.appendChild(fragment);
+    const inserted = checkFontValue(element?.style, element);
+    return {
+      pass: detached.pass && inserted.pass,
+      detached,
+      inserted,
+    };
+  });
+
+  await test('J5 setHTMLUnsafe filters parsed inline styles immediately', () => {
+    if (typeof Element.prototype.setHTMLUnsafe !== 'function') {
+      return { status: 'SKIP', reason: 'setHTMLUnsafe unsupported' };
+    }
+    const host = makeElement();
+    host.setHTMLUnsafe(inlineHTML);
+    const element = host.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J6 appendChild filters style attributes before insertion', () => {
+    const host = makeElement();
+    const element = document.createElement('span');
+    const attribute = document.createAttribute('style');
+    attribute.value = `font-family: ${PROBE_LIST};`;
+    element.setAttributeNode(attribute);
+    host.appendChild(element);
+    return checkFontValue(element.style, element);
+  });
+
+  await test('J7 ParentNode.append filters style attributes before insertion', () => {
+    const host = makeElement();
+    const element = document.createElement('span');
+    const attribute = document.createAttribute('style');
+    attribute.value = `font-family: ${PROBE_LIST};`;
+    element.setAttributeNode(attribute);
+    host.append(element);
+    return checkFontValue(element.style, element);
+  });
+
+  await test('J8 Range.insertNode filters style attributes before insertion', () => {
+    const host = makeElement();
+    const element = document.createElement('span');
+    const attribute = document.createAttribute('style');
+    attribute.value = `font-family: ${PROBE_LIST};`;
+    element.setAttributeNode(attribute);
+    const range = document.createRange();
+    range.selectNodeContents(host);
+    range.collapse(false);
+    range.insertNode(element);
+    return checkFontValue(element.style, element);
+  });
+
+  await test('J9 Element.outerHTML filters parsed inline styles immediately', () => {
+    const marker = makeElement('i');
+    marker.outerHTML = inlineHTML;
+    const element = root.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J10 template.content insertion filters inline styles', () => {
+    const host = makeElement();
+    const template = document.createElement('template');
+    template.innerHTML = inlineHTML;
+    const element = template.content.querySelector('.myfp-inline-probe');
+    host.append(template.content);
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J11 ShadowRoot.innerHTML filters inline styles', () => {
+    const host = makeElement();
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = inlineHTML;
+    const element = shadow.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J12 closed ShadowRoot.innerHTML filters inline styles', () => {
+    const host = makeElement();
+    const shadow = host.attachShadow({ mode: 'closed' });
+    shadow.innerHTML = inlineHTML;
+    const element = shadow.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
+  await test('J13 ShadowRoot.setHTMLUnsafe filters inline styles', () => {
+    const host = makeElement();
+    const shadow = host.attachShadow({ mode: 'open' });
+    if (typeof shadow.setHTMLUnsafe !== 'function') {
+      return { status: 'SKIP', reason: 'ShadowRoot.setHTMLUnsafe unsupported' };
+    }
+    shadow.setHTMLUnsafe(inlineHTML);
+    const element = shadow.querySelector('.myfp-inline-probe');
+    return checkFontValue(element?.style, element);
+  });
+
+  // K. SVG font-family presentation attributes.
+  await test('K1 SVG setAttribute filters font-family immediately', () => {
+    const { svg, text } = makeSvgText();
+    root.appendChild(svg);
+    text.setAttribute('font-family', PROBE_LIST);
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K2 SVG setAttributeNS filters font-family immediately', () => {
+    const { svg, text } = makeSvgText();
+    root.appendChild(svg);
+    text.setAttributeNS(null, 'font-family', PROBE_LIST);
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K3 SVG setAttributeNode filters font-family', () => {
+    const { svg, text } = makeSvgText();
+    const attribute = document.createAttribute('font-family');
+    attribute.value = PROBE_LIST;
+    text.setAttributeNode(attribute);
+    root.appendChild(svg);
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K4 attached SVG Attr.value changes are filtered immediately', () => {
+    const { svg, text } = makeSvgText();
+    root.appendChild(svg);
+    text.setAttribute('font-family', 'monospace');
+    text.getAttributeNode('font-family').value = PROBE_LIST;
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K5 SVG inserted through innerHTML is filtered', () => {
+    const host = makeElement();
+    host.innerHTML = `<svg xmlns="${SVG_NS}"><text font-family="${PROBE_LIST.replaceAll('"', '&quot;')}"></text></svg>`;
+    return checkSvgFontFamily(host.querySelector('svg text'));
+  });
+
+  await test('K6 DOMParser filters detached SVG XML attributes', () => {
+    const parsed = new DOMParser().parseFromString(
+      `<svg xmlns="${SVG_NS}"><text font-family="${PROBE_LIST.replaceAll('"', '&quot;')}"/></svg>`,
+      'image/svg+xml'
+    );
+    return checkSvgFontFamily(parsed.querySelector('text'), false);
+  });
+
+  await test('K7 Range.createContextualFragment filters SVG attributes', () => {
+    const host = makeElement();
+    const range = document.createRange();
+    range.selectNodeContents(host);
+    const fragment = range.createContextualFragment(
+      `<svg xmlns="${SVG_NS}"><text font-family="${PROBE_LIST.replaceAll('"', '&quot;')}"></text></svg>`
+    );
+    return checkSvgFontFamily(fragment.querySelector('text'), false);
+  });
+
+  await test('K8 appended SVG subtree filters attributes before insertion', () => {
+    const { svg, text } = makeSvgText();
+    const attribute = document.createAttribute('font-family');
+    attribute.value = PROBE_LIST;
+    text.attributes.setNamedItem(attribute);
+    root.appendChild(svg);
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K9 MutationObserver filters SVG NamedNodeMap changes', async () => {
+    const { svg, text } = makeSvgText();
+    root.appendChild(svg);
+    const attribute = document.createAttribute('font-family');
+    attribute.value = PROBE_LIST;
+    text.attributes.setNamedItem(attribute);
+    await wait(0);
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K10 SVG parsed inside template.content is filtered on insertion', () => {
+    const template = document.createElement('template');
+    template.innerHTML = `<svg xmlns="${SVG_NS}"><text font-family="${PROBE_LIST.replaceAll('"', '&quot;')}"></text></svg>`;
+    const text = template.content.querySelector('text');
+    root.appendChild(template.content);
+    return checkSvgFontFamily(text);
+  });
+
+  await test('K11 SVG restores a Web Font declared after first use', () => {
+    const family = `__myfp_svg_webfont_${Date.now()}`;
+    const { svg, text } = makeSvgText();
+    root.appendChild(svg);
+    text.setAttribute('font-family', `"${family}", monospace`);
+    const before = text.getAttribute('font-family');
+
+    makeStyle(`@font-face { font-family: "${family}"; src: url(data:font/woff2;base64,d09GMgABAAAAAA==); }`);
+    const after = text.getAttribute('font-family');
+    return {
+      pass: !before.toLowerCase().includes(family.toLowerCase()) &&
+        after.toLowerCase().includes(family.toLowerCase()),
+      before,
+      after,
+    };
+  });
+
+  // L. SVG text measurement APIs must use the filtered font, not the blocked family.
+  const makeMetricText = (fontFamily) => {
+    const { svg, text } = makeSvgText();
+    svg.setAttribute('width', '500');
+    svg.setAttribute('height', '100');
+    text.setAttribute('x', '0');
+    text.setAttribute('y', '60');
+    text.setAttribute('font-size', '32');
+    text.textContent = 'Hamburgefontsiv 0123456789';
+    text.setAttribute('font-family', fontFamily);
+    root.appendChild(svg);
+    return text;
+  };
+
+  const compareMetric = (read) => {
+    const filtered = makeMetricText(PROBE_LIST);
+    const baseline = makeMetricText('monospace');
+    const familyCheck = checkSvgFontFamily(filtered);
+    const actual = read(filtered);
+    const expected = read(baseline);
+    const metricsMatch = Object.keys(expected).every((key) =>
+      typeof expected[key] === 'number'
+        ? Math.abs(actual[key] - expected[key]) < 0.01
+        : actual[key] === expected[key]
+    );
+    return {
+      pass: familyCheck.pass && metricsMatch,
+      familyCheck,
+      metricsMatch,
+      actual,
+      expected,
+    };
+  };
+
+  await test('L1 SVG getComputedTextLength/getSubStringLength use filtered font', () => {
+    if (typeof SVGTextContentElement === 'undefined' ||
+        typeof SVGTextContentElement.prototype.getComputedTextLength !== 'function' ||
+        typeof SVGTextContentElement.prototype.getSubStringLength !== 'function') {
+      return { status: 'SKIP', reason: 'SVG text measurement APIs unsupported' };
+    }
+    return compareMetric((text) => ({
+      length: text.getComputedTextLength(),
+      substringLength: text.getSubStringLength(0, text.textContent.length),
+    }));
+  });
+
+  await test('L2 SVG getBBox/getExtentOfChar use filtered font', () => {
+    if (typeof SVGGraphicsElement === 'undefined' ||
+        typeof SVGGraphicsElement.prototype.getBBox !== 'function' ||
+        typeof SVGTextContentElement === 'undefined' ||
+        typeof SVGTextContentElement.prototype.getExtentOfChar !== 'function') {
+      return { status: 'SKIP', reason: 'SVG geometry APIs unsupported' };
+    }
+    return compareMetric((text) => {
+      const box = text.getBBox();
+      const extent = text.getExtentOfChar(0);
+      return {
+        x: box.x, y: box.y, width: box.width, height: box.height,
+        charX: extent.x, charY: extent.y, charWidth: extent.width, charHeight: extent.height,
+      };
+    });
+  });
+
+  await test('L3 SVG character positions and rotation use filtered font', () => {
+    if (typeof SVGTextContentElement === 'undefined' ||
+        typeof SVGTextContentElement.prototype.getStartPositionOfChar !== 'function' ||
+        typeof SVGTextContentElement.prototype.getEndPositionOfChar !== 'function' ||
+        typeof SVGTextContentElement.prototype.getRotationOfChar !== 'function') {
+      return { status: 'SKIP', reason: 'SVG character geometry APIs unsupported' };
+    }
+    return compareMetric((text) => {
+      const start = text.getStartPositionOfChar(0);
+      const end = text.getEndPositionOfChar(0);
+      return {
+        startX: start.x, startY: start.y,
+        endX: end.x, endY: end.y,
+        rotation: text.getRotationOfChar(0),
+      };
+    });
+  });
+
+  // N. CSS custom properties may resolve to a blocked system-font family.
+  const checkResolvedFont = (element, declaration = '') => {
+    const computed = getComputedStyle(element).fontFamily;
+    const normalized = computed.toLowerCase();
+    return {
+      pass: !!computed &&
+        !normalized.includes(PROBE.toLowerCase()) &&
+        normalized.includes('monospace'),
+      declaration,
+      computed,
+    };
+  };
+
+  await test('N1 inline custom property cannot bypass font-family filtering', () => {
+    const element = makeElement();
+    element.style.setProperty('--myfp-font-probe', `"${PROBE}"`);
+    element.style.setProperty('font-family', 'var(--myfp-font-probe), monospace');
+    return checkResolvedFont(
+      element,
+      element.style.getPropertyValue('font-family')
+    );
+  });
+
+  await test('N2 inherited custom property cannot bypass stylesheet filtering', () => {
+    const parent = makeElement();
+    parent.style.setProperty('--myfp-font-probe', `"${PROBE}"`);
+    const child = document.createElement('span');
+    child.className = 'myfp-custom-font-probe';
+    parent.appendChild(child);
+    const style = makeStyle(
+      '.myfp-custom-font-probe { font-family: var(--myfp-font-probe), monospace; }'
+    );
+    const rule = style.sheet.cssRules[0];
+    return checkResolvedFont(child, rule.style.getPropertyValue('font-family'));
+  });
+
+  await test('N3 var() fallback cannot bypass font-family filtering', () => {
+    const element = makeElement();
+    element.style.setProperty(
+      'font-family',
+      `var(--myfp-missing-font, "${PROBE}"), monospace`
+    );
+    return checkResolvedFont(
+      element,
+      element.style.getPropertyValue('font-family')
+    );
+  });
+
+  // O. Legacy HTML <font face> presentational hints.
+  const checkLegacyFontFace = (element) => {
+    const declaration = element?.getAttribute('face') ?? '';
+    const computed = element ? getComputedStyle(element).fontFamily : '';
+    const joined = `${declaration} ${computed}`.toLowerCase();
+    return {
+      pass: !!declaration &&
+        !joined.includes(PROBE.toLowerCase()) &&
+        declaration.toLowerCase().includes('monospace') &&
+        computed.toLowerCase().includes('monospace'),
+      declaration,
+      computed,
+    };
+  };
+
+  await test('O1 HTMLFontElement.face filters legacy font-family immediately', () => {
+    const element = makeElement('font');
+    element.face = PROBE_LIST;
+    return checkLegacyFontFace(element);
+  });
+
+  await test('O2 setAttribute(face) filters legacy font-family immediately', () => {
+    const element = makeElement('font');
+    element.setAttribute('face', PROBE_LIST);
+    return checkLegacyFontFace(element);
+  });
+
+  await test('O3 setAttributeNode(face) filters before insertion', () => {
+    const element = document.createElement('font');
+    const attribute = document.createAttribute('face');
+    attribute.value = PROBE_LIST;
+    element.setAttributeNode(attribute);
+    root.appendChild(element);
+    return checkLegacyFontFace(element);
+  });
+
+  await test('O4 HTML parsing filters legacy font face attributes', () => {
+    const host = makeElement();
+    host.innerHTML = `<font face="${PROBE_LIST.replaceAll('"', '&quot;')}">legacy probe</font>`;
+    return checkLegacyFontFace(host.querySelector('font'));
+  });
+
+  await test('O5 DOMParser filters detached legacy font face attributes', () => {
+    const parsed = new DOMParser().parseFromString(
+      `<font face="${PROBE_LIST.replaceAll('"', '&quot;')}">legacy probe</font>`,
+      'text/html'
+    );
+    const element = parsed.querySelector('font');
+    const declaration = element?.getAttribute('face') ?? '';
+    const detached = {
+      pass: !!declaration &&
+        !declaration.toLowerCase().includes(PROBE.toLowerCase()) &&
+        declaration.toLowerCase().includes('monospace'),
+      declaration,
+    };
+    root.appendChild(element);
+    const inserted = checkLegacyFontFace(element);
+    return {
+      pass: detached.pass && inserted.pass,
+      detached,
+      inserted,
+    };
+  });
+
+  await test('O6 attached Attr.value changes filter legacy font face immediately', () => {
+    const element = makeElement('font');
+    element.setAttribute('face', 'monospace');
+    element.getAttributeNode('face').value = PROBE_LIST;
+    return checkLegacyFontFace(element);
+  });
+
+  await test('O7 legacy font face restores a Web Font declared after first use', () => {
+    const family = `__myfp_legacy_webfont_${Date.now()}`;
+    const element = makeElement('font');
+    element.face = `"${family}", monospace`;
+    const before = element.getAttribute('face');
+
+    makeStyle(`@font-face { font-family: "${family}"; src: url(data:font/woff2;base64,d09GMgABAAAAAA==); }`);
+    const after = element.getAttribute('face');
+    return {
+      pass: !before.toLowerCase().includes(family.toLowerCase()) &&
+        after.toLowerCase().includes(family.toLowerCase()),
+      before,
+      after,
+    };
+  });
+
+  // P. Web Animations API font-family keyframes.
+  const checkAnimatedFont = (element) => {
+    const computed = getComputedStyle(element).fontFamily;
+    const normalized = computed.toLowerCase();
+    return {
+      pass: !!computed &&
+        !normalized.includes(PROBE.toLowerCase()) &&
+        normalized.includes('monospace'),
+      computed,
+    };
+  };
+
+  const fontKeyframes = [
+    { fontFamily: PROBE_LIST, offset: 0 },
+    { fontFamily: PROBE_LIST, offset: 1 },
+  ];
+
+  await test('P1 Element.animate filters font-family keyframes', async () => {
+    if (typeof Element.prototype.animate !== 'function') {
+      return { status: 'SKIP', reason: 'Web Animations Element.animate unsupported' };
+    }
+    const element = makeElement();
+    const animation = element.animate(fontKeyframes, {
+      duration: 1000,
+      fill: 'both',
+    });
+    try {
+      animation.pause();
+      await animation.ready;
+      animation.currentTime = 500;
+      return checkAnimatedFont(element);
+    } finally {
+      animation.cancel();
+    }
+  });
+
+  await test('P2 KeyframeEffect.setKeyframes filters font-family', async () => {
+    if (typeof KeyframeEffect === 'undefined' ||
+        typeof KeyframeEffect.prototype.setKeyframes !== 'function' ||
+        typeof Animation === 'undefined') {
+      return { status: 'SKIP', reason: 'KeyframeEffect API unsupported' };
+    }
+    const element = makeElement();
+    const effect = new KeyframeEffect(element, [], {
+      duration: 1000,
+      fill: 'both',
+    });
+    const animation = new Animation(effect, document.timeline);
+    try {
+      animation.pause();
+      await animation.ready;
+      effect.setKeyframes(fontKeyframes);
+      animation.currentTime = 500;
+      return checkAnimatedFont(element);
+    } finally {
+      animation.cancel();
+    }
+  });
+
+  await test('P3 KeyframeEffect constructor filters initial font-family keyframes', async () => {
+    if (typeof KeyframeEffect === 'undefined' || typeof Animation === 'undefined') {
+      return { status: 'SKIP', reason: 'KeyframeEffect API unsupported' };
+    }
+    const element = makeElement();
+    const effect = new KeyframeEffect(element, fontKeyframes, {
+      duration: 1000,
+      fill: 'both',
+    });
+    const animation = new Animation(effect, document.timeline);
+    try {
+      animation.pause();
+      await animation.ready;
+      animation.currentTime = 500;
+      return checkAnimatedFont(element);
+    } finally {
+      animation.cancel();
+    }
+  });
+
+  await test('P4 Element.animate filters property-indexed fontFamily keyframes', async () => {
+    if (typeof Element.prototype.animate !== 'function') {
+      return { status: 'SKIP', reason: 'Web Animations Element.animate unsupported' };
+    }
+    const element = makeElement();
+    const animation = element.animate({
+      fontFamily: [PROBE_LIST, PROBE_LIST],
+    }, {
+      duration: 1000,
+      fill: 'both',
+    });
+    try {
+      animation.pause();
+      await animation.ready;
+      animation.currentTime = 500;
+      return checkAnimatedFont(element);
+    } finally {
+      animation.cancel();
+    }
+  });
+
+  await test('P5 Element.animate filters font shorthand keyframes', async () => {
+    if (typeof Element.prototype.animate !== 'function') {
+      return { status: 'SKIP', reason: 'Web Animations Element.animate unsupported' };
+    }
+    const element = makeElement();
+    const shorthand = `32px "${PROBE}", monospace`;
+    const animation = element.animate([
+      { font: shorthand, offset: 0 },
+      { font: shorthand, offset: 1 },
+    ], {
+      duration: 1000,
+      fill: 'both',
+    });
+    try {
+      animation.pause();
+      await animation.ready;
+      animation.currentTime = 500;
+      return checkAnimatedFont(element);
+    } finally {
+      animation.cancel();
+    }
   });
 
   // Allow pending mutation/load callbacks to settle before cleanup.

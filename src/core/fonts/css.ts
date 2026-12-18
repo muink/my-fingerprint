@@ -11,6 +11,14 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
   const { win, newProxy, useProxy, useSetterProxy, useGetterProxy } = ctx;
   const webFontFamilies = new Set<string>();
   const originalFontFamilies = new WeakMap<CSSStyleDeclaration, string>();
+  const originalSvgFontFamilies = new WeakMap<Element, string>();
+  const trackedSvgFontElements = new Set<Element>();
+  const filteringSvgFontAttributes = new WeakSet<Element>();
+  const originalHtmlFontFaces = new WeakMap<Element, string>();
+  const trackedHtmlFontElements = new Set<Element>();
+  const filteringHtmlFontAttributes = new WeakSet<Element>();
+  const svgNamespace = 'http://www.w3.org/2000/svg';
+  const htmlNamespace = 'http://www.w3.org/1999/xhtml';
   const trackedFontStyles = new Set<CSSStyleDeclaration>();
   const filteringFontStyles = new WeakSet<CSSStyleDeclaration>();
   let refreshingFontStyles = false;
@@ -31,6 +39,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     const cssWideKeywords = new Set([
       'inherit', 'initial', 'unset', 'revert', 'revert-layer',
     ]);
+    const animationFontStyle = win.document.createElement('span').style;
 
     // Web fonts declared by the page are not installed system fonts and must
     // remain usable even when their family names are absent from the allowlist.
@@ -54,8 +63,8 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       const filtered = families.filter((family) => {
         if (!family) return false;
 
-        // Keep CSS variables intact; their value is resolved by the browser.
-        if (/^var\(/i.test(family)) return true;
+        // CSS variables are opaque here and may resolve to blocked system fonts.
+        if (/^var\(/i.test(family)) return false;
 
         const name = family
           .replace(/^(['"])(.*)\1$/, '$2')
@@ -72,6 +81,83 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       const result = filtered.length > 0 ? filtered.join(', ') : 'sans-serif';
       if (result !== value) notify('strong.fonts');
       return result;
+    }
+
+    const filterFontShorthand = (value: string) => {
+      animationFontStyle.removeProperty('font');
+      animationFontStyle.setProperty('font', value);
+      return animationFontStyle.getPropertyValue('font') || value;
+    };
+
+    const filterAnimationValue = (key: string, value: any) => {
+      const property = key.replace(/[A-Z]/g, (char) => `-${char.toLowerCase()}`).toLowerCase();
+      const filter = property === 'font-family'
+        ? filterFontFamilies
+        : property === 'font'
+          ? filterFontShorthand
+          : null;
+      if (!filter) return value;
+
+      if (typeof value === 'string') return filter(value);
+      if (Array.isArray(value)) {
+        return value.map((item) => typeof item === 'string' ? filter(item) : item);
+      }
+      return value;
+    };
+
+    const filterAnimationKeyframes = (keyframes: any): any => {
+      if (!keyframes || typeof keyframes !== 'object') return keyframes;
+
+      const filterFrame = (frame: any) => {
+        if (!frame || typeof frame !== 'object') return frame;
+
+        const filtered = { ...frame };
+        for (const key of Object.keys(filtered)) {
+          filtered[key] = filterAnimationValue(key, filtered[key]);
+        }
+        return filtered;
+      };
+
+      if (Array.isArray(keyframes) ||
+          (typeof keyframes[Symbol.iterator] === 'function' && typeof keyframes !== 'string')) {
+        return Array.from(keyframes, filterFrame);
+      }
+
+      // Property-indexed keyframes store each property's values as a sequence.
+      const filtered = { ...keyframes };
+      for (const key of Object.keys(filtered)) {
+        filtered[key] = filterAnimationValue(key, filtered[key]);
+      }
+      return filtered;
+    };
+
+    const animationElementPrototype = win.Element?.prototype;
+    if (animationElementPrototype && typeof animationElementPrototype.animate === 'function') {
+      useProxy(animationElementPrototype, 'animate', {
+        apply(target, thisArg, args) {
+          args[0] = filterAnimationKeyframes(args[0]);
+          return Reflect.apply(target, thisArg, args);
+        }
+      });
+    }
+
+    const keyframeEffectPrototype = (win as any).KeyframeEffect?.prototype;
+    if (keyframeEffectPrototype) {
+      useProxy(keyframeEffectPrototype, 'setKeyframes', {
+        apply(target, thisArg, args) {
+          args[0] = filterAnimationKeyframes(args[0]);
+          return Reflect.apply(target, thisArg, args);
+        }
+      });
+    }
+
+    if (typeof (win as any).KeyframeEffect === 'function') {
+      useProxy(win as any, 'KeyframeEffect', {
+        construct(target, args, newTarget) {
+          if (args.length > 1) args[1] = filterAnimationKeyframes(args[1]);
+          return Reflect.construct(target, args, newTarget);
+        }
+      });
     }
 
     const styleProto = win.CSSStyleDeclaration.prototype;
@@ -350,8 +436,148 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
 
     let scanShadowRoots: ((node: Node) => void) | undefined;
 
+    const filterInlineStyleTree = (node: Node | null) => {
+      if (!node || typeof node !== 'object') return;
+
+      if (node.nodeType === 1) {
+        const element = node as Element;
+        if (element.hasAttribute('style')) filterElementStyle(element, true);
+        if (element.localName === 'template') {
+          filterInlineStyleTree((element as HTMLTemplateElement).content);
+        }
+      }
+
+      const root = node as ParentNode;
+      if (typeof root.querySelectorAll !== 'function') return;
+
+      for (const element of Array.from(root.querySelectorAll('[style]'))) {
+        filterElementStyle(element, true);
+      }
+      for (const template of Array.from(root.querySelectorAll('template'))) {
+        filterInlineStyleTree((template as HTMLTemplateElement).content);
+      }
+    };
+
+    const filterSvgFontFamily = (element: Element, preserveOriginal = false) => {
+      if (element.namespaceURI !== svgNamespace) return;
+      if (!element.hasAttribute('font-family')) {
+        originalSvgFontFamilies.delete(element);
+        trackedSvgFontElements.delete(element);
+        return;
+      }
+
+      trackedSvgFontElements.add(element);
+      const current = element.getAttribute('font-family') ?? '';
+      if (!preserveOriginal || !originalSvgFontFamilies.has(element)) {
+        originalSvgFontFamilies.set(element, current);
+      }
+
+      const original = originalSvgFontFamilies.get(element) ?? current;
+      const filtered = filterFontFamilies(original);
+      if (filtered === current) return;
+
+      filteringSvgFontAttributes.add(element);
+      try {
+        element.setAttribute('font-family', filtered);
+      } finally {
+        filteringSvgFontAttributes.delete(element);
+      }
+    };
+
+    const filterSvgFontFamilyTree = (node: Node | null) => {
+      if (!node || typeof node !== 'object') return;
+
+      if (node.nodeType === 1) {
+        const element = node as Element;
+        filterSvgFontFamily(element, true);
+        if (element.localName === 'template') {
+          filterSvgFontFamilyTree((element as HTMLTemplateElement).content);
+        }
+      }
+
+      const root = node as ParentNode;
+      if (typeof root.querySelectorAll !== 'function') return;
+
+      for (const element of Array.from(root.querySelectorAll('[font-family]'))) {
+        filterSvgFontFamily(element, true);
+      }
+      for (const template of Array.from(root.querySelectorAll('template'))) {
+        filterSvgFontFamilyTree((template as HTMLTemplateElement).content);
+      }
+    };
+
+    const refreshTrackedSvgFontFamilies = () => {
+      for (const element of Array.from(trackedSvgFontElements)) {
+        if (!element.isConnected) {
+          trackedSvgFontElements.delete(element);
+          continue;
+        }
+        filterSvgFontFamily(element, true);
+      }
+    };
+
+    const filterHtmlFontFace = (element: Element, preserveOriginal = false) => {
+      if (element.namespaceURI !== htmlNamespace || element.localName !== 'font') return;
+      if (!element.hasAttribute('face')) {
+        originalHtmlFontFaces.delete(element);
+        trackedHtmlFontElements.delete(element);
+        return;
+      }
+
+      trackedHtmlFontElements.add(element);
+      const current = element.getAttribute('face') ?? '';
+      if (!preserveOriginal || !originalHtmlFontFaces.has(element)) {
+        originalHtmlFontFaces.set(element, current);
+      }
+
+      const original = originalHtmlFontFaces.get(element) ?? current;
+      const filtered = filterFontFamilies(original);
+      if (filtered === current) return;
+
+      filteringHtmlFontAttributes.add(element);
+      try {
+        element.setAttribute('face', filtered);
+      } finally {
+        filteringHtmlFontAttributes.delete(element);
+      }
+    };
+
+    const filterHtmlFontFaceTree = (node: Node | null) => {
+      if (!node || typeof node !== 'object') return;
+
+      if (node.nodeType === 1) {
+        filterHtmlFontFace(node as Element, true);
+        if ((node as Element).localName === 'template') {
+          filterHtmlFontFaceTree((node as HTMLTemplateElement).content);
+        }
+      }
+
+      const root = node as ParentNode;
+      if (typeof root.querySelectorAll !== 'function') return;
+
+      for (const element of Array.from(root.querySelectorAll('font[face]'))) {
+        filterHtmlFontFace(element, true);
+      }
+      for (const template of Array.from(root.querySelectorAll('template'))) {
+        filterHtmlFontFaceTree((template as HTMLTemplateElement).content);
+      }
+    };
+
+    const refreshTrackedHtmlFontFaces = () => {
+      for (const element of Array.from(trackedHtmlFontElements)) {
+        if (!element.isConnected) {
+          trackedHtmlFontElements.delete(element);
+          continue;
+        }
+        filterHtmlFontFace(element, true);
+      }
+    };
+
     const filterStyleTree = (node: Node | null) => {
       if (!node) return;
+      filterInlineStyleTree(node);
+      filterSvgFontFamilyTree(node);
+      filterHtmlFontFaceTree(node);
 
       if (node.nodeType === 1) {
         const element = node as Element;
@@ -555,6 +781,8 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
 
       if (webFontFamilies.size !== previousSize) {
         refreshTrackedFontStyles();
+        refreshTrackedSvgFontFamilies();
+        refreshTrackedHtmlFontFaces();
       }
     };
 
@@ -675,7 +903,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['href', 'rel'],
+      attributeFilter: ['href', 'rel', 'style', 'font-family', 'face'],
     };
 
     const handleStyleMutations = (mutations: MutationRecord[]) => {
@@ -684,6 +912,9 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       for (const mutation of mutations) {
         if (mutation.type === 'childList') {
           for (const node of Array.from(mutation.addedNodes)) {
+            filterInlineStyleTree(node);
+            filterSvgFontFamilyTree(node);
+            filterHtmlFontFaceTree(node);
             processStyleSources(node);
             scanShadowRoots?.(node);
           }
@@ -700,11 +931,24 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
           }
         } else if (
           mutation.type === 'attributes' &&
-          mutation.target.nodeType === 1 &&
-          (mutation.target as Element).localName === 'link'
+          mutation.target.nodeType === 1
         ) {
-          observeStyleLink(mutation.target as HTMLLinkElement);
-          stylesRemoved = true;
+          const element = mutation.target as Element;
+          if (mutation.attributeName === 'style') {
+            filterElementStyle(element, true);
+          } else if (mutation.attributeName === 'font-family') {
+            filterSvgFontFamily(element, true);
+          } else if (mutation.attributeName === 'face') {
+            filterHtmlFontFace(element, true);
+          }
+
+          if (
+            element.localName === 'link' &&
+            (mutation.attributeName === 'href' || mutation.attributeName === 'rel')
+          ) {
+            observeStyleLink(element as HTMLLinkElement);
+            stylesRemoved = true;
+          }
         }
       }
 
@@ -718,6 +962,9 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       observedShadowRoots.add(root);
 
       processStyleSources(root);
+      filterInlineStyleTree(root);
+      filterSvgFontFamilyTree(root);
+      filterHtmlFontFaceTree(root);
 
       const observer = new win.MutationObserver(handleStyleMutations);
       observer.observe(root, styleMutationObserverOptions);
@@ -798,6 +1045,8 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
         Array.from(previous).some((family) => !webFontFamilies.has(family))
       ) {
         refreshTrackedFontStyles();
+        refreshTrackedSvgFontFamilies();
+        refreshTrackedHtmlFontFaces();
       }
     };
 
@@ -860,6 +1109,8 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
 
     // Scan existing document stylesheets and any open ShadowRoots already present.
     processStyleSources(win.document);
+    filterSvgFontFamilyTree(win.document);
+    filterHtmlFontFaceTree(win.document);
     for (const sheet of initialStyleSheets) {
       filterStyleSheet(sheet);
     }
@@ -880,12 +1131,14 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       }
     }, true);
 
-    function filterElementStyle(element: Element): void {
+    function filterElementStyle(element: Element, preserveOriginal = false): void {
       const style = (element as any).style as CSSStyleDeclaration | undefined;
       if (style) {
         const target = unwrapStyle(style);
         const current = target.getPropertyValue('font-family');
-        if (current) rememberFontStyle(target, current);
+        if (current && (!preserveOriginal || !originalFontFamilies.has(target))) {
+          rememberFontStyle(target, current);
+        }
         filterStyleDeclaration(target);
       }
     }
@@ -994,6 +1247,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     const setHTMLUnsafeHandler = {
       apply(target: Function, thisArg: Element | ShadowRoot, args: any[]) {
         const result = Reflect.apply(target, thisArg, args);
+        filterStyleTree(thisArg as Node);
         processStyleSources(thisArg as Node);
         scanShadowRoots?.(thisArg as Node);
         return result;
@@ -1030,6 +1284,8 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       apply(target: Function, thisArg: Node, args: any[]) {
         const styles = collectStyleElements(args[0]);
         const links = collectStyleLinks(args[0]);
+        filterInlineStyleTree(args[0] as Node);
+        filterSvgFontFamilyTree(args[0] as Node);
         // Attach before native insertion starts the stylesheet fetch.
         for (const link of links) observeStyleLink(link);
         const result = Reflect.apply(target, thisArg, args);
@@ -1048,6 +1304,10 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       apply(target: Function, thisArg: Node, args: any[]) {
         const styles = args.flatMap((value) => collectStyleElements(value));
         const links = args.flatMap((value) => collectStyleLinks(value));
+        for (const value of args) {
+          filterInlineStyleTree(value as Node);
+          filterSvgFontFamilyTree(value as Node);
+        }
         // Register link listeners before append()/prepend()/replaceChildren() starts fetching.
         for (const link of links) observeStyleLink(link);
         const result = Reflect.apply(target, thisArg, args);
@@ -1098,13 +1358,48 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       'insertAdjacentHTML', 'insertAdjacentText',
     ], adjacentContentHandler);
 
+    if (typeof (win.Range.prototype as any).createContextualFragment === 'function') {
+      useProxy(win.Range.prototype, 'createContextualFragment', {
+        apply(target, thisArg: Range, args) {
+          const fragment = Reflect.apply(target, thisArg, args) as DocumentFragment;
+          filterStyleTree(fragment);
+          return fragment;
+        }
+      });
+    }
+
     if (typeof (win.Range.prototype as any).insertNode === 'function') {
       useProxy(win.Range.prototype, 'insertNode', {
         apply(target: Function, thisArg: Range, args: any[]) {
           const styles = collectStyleElements(args[0]);
+          filterInlineStyleTree(args[0] as Node);
+          filterSvgFontFamilyTree(args[0] as Node);
           const result = Reflect.apply(target, thisArg, args);
           filterStyleOwner(thisArg.commonAncestorContainer);
           for (const style of styles) filterStyleElement(style);
+          return result;
+        }
+      });
+    }
+
+    const domParserPrototype = (win as any).DOMParser?.prototype;
+    if (domParserPrototype) {
+      useProxy(domParserPrototype, 'parseFromString', {
+        apply(target, thisArg, args) {
+          const parsed = Reflect.apply(target, thisArg, args) as Document;
+          filterStyleTree(parsed);
+          return parsed;
+        }
+      });
+    }
+
+    const elementPrototype = win.Element.prototype;
+    if (Object.getOwnPropertyDescriptor(elementPrototype, 'outerHTML')?.set) {
+      useSetterProxy(elementPrototype, 'outerHTML', {
+        apply(target, thisArg: Element, args) {
+          const parent = thisArg.parentNode;
+          const result = Reflect.apply(target, thisArg, args);
+          filterStyleTree(parent);
           return result;
         }
       });
@@ -1116,6 +1411,20 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
         const result = Reflect.apply(target, thisArg, args);
         if (typeof args[0] === 'string' && args[0].toLowerCase() === 'style') {
           filterElementStyle(thisArg);
+        } else if (
+          !filteringSvgFontAttributes.has(thisArg) &&
+          thisArg.namespaceURI === svgNamespace &&
+          args[0] === 'font-family'
+        ) {
+          filterSvgFontFamily(thisArg);
+        } else if (
+          !filteringHtmlFontAttributes.has(thisArg) &&
+          thisArg.namespaceURI === htmlNamespace &&
+          thisArg.localName === 'font' &&
+          typeof args[0] === 'string' &&
+          args[0].toLowerCase() === 'face'
+        ) {
+          filterHtmlFontFace(thisArg);
         }
         return result;
       }
@@ -1130,10 +1439,66 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
           args[1].toLowerCase() === 'style'
         ) {
           filterElementStyle(thisArg);
+        } else if (
+          args[0] == null &&
+          args[1] === 'font-family' &&
+          !filteringSvgFontAttributes.has(thisArg)
+        ) {
+          filterSvgFontFamily(thisArg);
+        } else if (
+          args[0] == null &&
+          typeof args[1] === 'string' &&
+          args[1].toLowerCase() === 'face' &&
+          !filteringHtmlFontAttributes.has(thisArg)
+        ) {
+          filterHtmlFontFace(thisArg);
         }
         return result;
       }
     });
+
+    const attrPrototype = win.Attr?.prototype;
+    if (attrPrototype) {
+      useSetterProxy(attrPrototype, 'value', {
+        apply(target, thisArg: Attr, args) {
+          const result = Reflect.apply(target, thisArg, args);
+          const owner = thisArg.ownerElement;
+          if (owner && thisArg.namespaceURI == null) {
+            if (thisArg.name.toLowerCase() === 'style') filterElementStyle(owner);
+            else if (thisArg.name === 'font-family') filterSvgFontFamily(owner);
+            else if (thisArg.name.toLowerCase() === 'face') filterHtmlFontFace(owner);
+          }
+          return result;
+        }
+      });
+    }
+
+    const attributeNodeHandler = {
+      apply(target: Function, thisArg: Element, args: [Attr]) {
+        const result = Reflect.apply(target, thisArg, args);
+        const attribute = args[0];
+        if (attribute?.namespaceURI == null) {
+          if (attribute.name.toLowerCase() === 'style') filterElementStyle(thisArg);
+          else if (attribute.name === 'font-family') filterSvgFontFamily(thisArg);
+          else if (attribute.name.toLowerCase() === 'face') filterHtmlFontFace(thisArg);
+        }
+        return result;
+      }
+    };
+    useProxy(elementPrototype, ['setAttributeNode', 'setAttributeNodeNS'], attributeNodeHandler);
+
+    const fontElementPrototype = (win as any).HTMLFontElement?.prototype;
+    if (fontElementPrototype) {
+      useSetterProxy(fontElementPrototype, 'face', (key, setter) => ({
+        apply(target, thisArg: Element, args) {
+          const result = setter.call(thisArg, args[0]);
+          if (!filteringHtmlFontAttributes.has(thisArg)) {
+            filterHtmlFontFace(thisArg);
+          }
+          return result;
+        }
+      }));
+    }
   }
   return webFontFamilies;
 }

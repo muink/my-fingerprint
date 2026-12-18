@@ -1,7 +1,8 @@
 // my-fingerprint — FontFaceSet regression
 // Scope: src/core/fonts/font-face-set.ts
 // Run in normal page DevTools console.
-// Use a fresh blank tab; FS6 calls document.fonts.clear().
+// Run myfp-font-environment-setup.js on this origin first, with font protection disabled.
+// Use a fresh same-origin test tab; FS6 calls document.fonts.clear().
 
 (async () => {
   'use strict';
@@ -9,8 +10,12 @@
   const fonts = document.fonts;
   const results = [];
 
-  const ALLOWED_FONT = 'Georgia';
-  const BLOCKED_FONT = 'Segoe UI';
+  const fontFixture = JSON.parse(localStorage.getItem('__myfp_font_fixture') || 'null');
+  if (!fontFixture?.allowedFont || !fontFixture?.blockedFont) {
+    throw new Error('Missing font fixture. Run myfp-font-environment-setup.js on this origin with font protection disabled first.');
+  }
+  const ALLOWED_FONT = fontFixture.allowedFont;
+  const BLOCKED_FONT = fontFixture.blockedFont;
   const PREFIX = `__myfp_fs_${Date.now()}_`;
   const emptyWoff2Base64 =
     'd09GMgABAAAAAAHIAAoAAAAABMgAAAF+AAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAAgjoKKD4LBAABNgIkAwQEIAWDLQckGyYEyJ4D7uwQQ3N4OR5Z/PGykGuzrywentba+zO7i5hUmqYrAa80ukkJJqFeDogm8lq16e084xHyQPVmeRwWBa6ldRerIkxchEkypz4kSxb69DdfG+djAr3zQFMcCzsPpA0453kCCS2u8+wv/kIfEP/ubBxLY3mlJZaWl5LjdUERJ7hWkl4SXPF6fFmKNpIqYy568aztyYm+dUioGeLH/RGQRxFmARkZkwCWCYFJilEkSVDX/g8IiIq7LUBCQivaAQVIRdFRdhU79Mj2+WZv80ezAALB323v1vhv7SjA6+XL4ZqOYjE10SqB4JBmnChQcwIAANHFgWpIz9/a6VGA0I4ASaVdgGyCCqDQbgFAaVoKoNJukxBFmzBorCDptA+yVW9QGPQBpYafXRmM/ALk+5P/XxmtROUSh17AFQ8jRblUkaY1T5vGCysmHNLi7ORhNtl6COam856OWg2TfoiFPAFWYXN6u92b3dxtnZ3SnBqvtwwvvd0EdYPCizhEBAAA';

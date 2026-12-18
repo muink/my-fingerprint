@@ -1,7 +1,8 @@
 // my-fingerprint — CSS Web Font regression
 // Scope: css.ts + canvas.ts
 // Separate from FontFace / FontFaceSet regression.
-// Run in a fresh blank page. Requires network access to the Google Fonts WOFF2 URL below.
+// Run in a fresh same-origin page after myfp-font-environment-setup.js; font protection must be disabled during setup.
+// Requires network access to the Google Fonts WOFF2 URL below.
 
 (async () => {
   'use strict';
@@ -13,7 +14,11 @@
     'https://fonts.gstatic.com/s/roboto/v30/KFOmCnqEu92Fr1Mu4mxK.woff2';
 
   const lateFamily = `__myfp_late_${id}`;
-  const mixedFamily = 'Segoe UI';
+  const fontFixture = JSON.parse(localStorage.getItem('__myfp_font_fixture') || 'null');
+  if (!fontFixture?.allowedFont || !fontFixture?.blockedFont) {
+    throw new Error('Missing font fixture. Run myfp-font-environment-setup.js on this origin with font protection disabled first.');
+  }
+  const mixedFamily = fontFixture.blockedFont;
   const localAlias = `__myfp_local_${id}`;
   const sameSheetFamily = `__myfp_same_${id}`;
 
@@ -87,7 +92,7 @@
 
     record('WF1 — blocked font initially filtered', {
       lateFamilyFiltered: !beforeLate.toLowerCase().includes(lateFamily.toLowerCase()),
-      blockedFamilyFiltered: !beforeMixed.toLowerCase().includes('segoe ui')
+      blockedFamilyFiltered: !beforeMixed.toLowerCase().includes(mixedFamily.toLowerCase())
     }, {
       beforeLate,
       beforeMixed
@@ -112,14 +117,14 @@
 
       @font-face {
         font-family: "${mixedFamily}";
-        src: local("Segoe UI"),
+        src: local("${mixedFamily}"),
              url("${ROBOTO}") format("woff2");
         font-weight: 400;
       }
 
       @font-face {
         font-family: "${localAlias}";
-        src: local("Segoe UI");
+        src: local("${mixedFamily}");
       }
     `);
 
@@ -140,7 +145,7 @@
 
     record('WF2 — Web Font registry and declaration refresh', {
       lateFamilyRestored: afterLate.toLowerCase().includes(lateFamily.toLowerCase()),
-      mixedBlockedFamilyRestored: afterMixed.toLowerCase().includes('segoe ui'),
+      mixedBlockedFamilyRestored: afterMixed.toLowerCase().includes(mixedFamily.toLowerCase()),
       localOnlyAliasStillBlocked: !afterLocalOnly.toLowerCase().includes(localAlias.toLowerCase())
     }, {
       afterLate,
@@ -254,7 +259,7 @@
         normalize(face.family) === normalize(mixedFamily)
       ),
       noHiddenPlaceholderReturned: !mixedFaces.some(face =>
-        normalize(face.family) === 'segoe ui' &&
+        normalize(face.family) === mixedFamily.toLowerCase() &&
         face.status !== 'loaded'
       )
     }, {
@@ -337,7 +342,7 @@
       .style.getPropertyValue('font-family');
 
     record('WF8 — removed Web Font is blocked again', {
-      blockedFamilyFiltered: !afterRemoval.toLowerCase().includes('segoe ui'),
+      blockedFamilyFiltered: !afterRemoval.toLowerCase().includes(mixedFamily.toLowerCase()),
       lateFamilyFiltered: !findRule(usageStyle, '.late-test')
         .style.getPropertyValue('font-family')
         .toLowerCase()
