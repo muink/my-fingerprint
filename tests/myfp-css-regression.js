@@ -779,7 +779,7 @@
     return text;
   };
 
-  const compareMetric = (name, read) => {
+  const compareMetric = (read) => {
     const filtered = makeMetricText(PROBE_LIST);
     const baseline = makeMetricText('monospace');
     const actual = read(filtered);
@@ -798,7 +798,7 @@
         typeof SVGTextContentElement.prototype.getSubStringLength !== 'function') {
       return { status: 'SKIP', reason: 'SVG text measurement APIs unsupported' };
     }
-    return compareMetric('text-length', (text) => ({
+    return compareMetric((text) => ({
       length: text.getComputedTextLength(),
       substringLength: text.getSubStringLength(0, text.textContent.length),
     }));
@@ -811,7 +811,7 @@
         typeof SVGTextContentElement.prototype.getExtentOfChar !== 'function') {
       return { status: 'SKIP', reason: 'SVG geometry APIs unsupported' };
     }
-    return compareMetric('text-bounds', (text) => {
+    return compareMetric((text) => {
       const box = text.getBBox();
       const extent = text.getExtentOfChar(0);
       return {
@@ -828,7 +828,7 @@
         typeof SVGTextContentElement.prototype.getRotationOfChar !== 'function') {
       return { status: 'SKIP', reason: 'SVG character geometry APIs unsupported' };
     }
-    return compareMetric('character-geometry', (text) => {
+    return compareMetric((text) => {
       const start = text.getStartPositionOfChar(0);
       const end = text.getEndPositionOfChar(0);
       return {
