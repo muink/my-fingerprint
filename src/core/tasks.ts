@@ -9,8 +9,12 @@ import {
   randomFontNoise, randomScreenSize
 } from './utils';
 import { longOffsetToMs, createLongOffsetFormatter } from '@/utils/timezone';
-import { base64ToUint8Array } from '@/utils/array';
 import { isWindowCallReceiver, createRefreshRateScheduler } from './refresh-rate';
+import { installFontCss } from './fonts/css';
+import { installFontFaceSet } from './fonts/font-face-set';
+import { installFontFace } from './fonts/font-face';
+import { installFontCanvas } from './fonts/canvas';
+
 
 export const hookTasks: HookTask[] = [
   /**
@@ -813,14 +817,14 @@ export const hookTasks: HookTask[] = [
    * 字体策略
    */
   {
-    onEnable: ({ win, worker, conf, useHookMode, useProxy, useSetterProxy, useGetterProxy }) => {
+    onEnable: (ctx) => {
+      const { conf, useHookMode } = ctx;
       const option = useHookMode(conf.fp.other.font)
       if (option.isDefault) return;
 
       const action = conf.action.fonts;
       if (action.supported.length === 0 || action.allowlist.length === 0) return;
 
-      const quotesReg = /^['"]+|['"]+$/g
       const allowSet = new Set(action.allowlist.map(v => v.toLowerCase()));
 
       if (option.seed != null) {
@@ -835,116 +839,11 @@ export const hookTasks: HookTask[] = [
 
       const blocklist = action.supported.filter(v => !allowSet.has(v.toLowerCase()));
 
-      /* FontFaceSet */
-      if (win) {
-        const emptyWoff2Base64 = "d09GMgABAAAAAAHIAAoAAAAABMgAAAF+AAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAAgjoKKD4LBAABNgIkAwQEIAWDLQckGyYEyJ4D7uwQQ3N4OR5Z/PGykGuzrywentba+zO7i5hUmqYrAa80ukkJJqFeDogm8lq16e084xHyQPVmeRwWBa6ldRerIkxchEkypz4kSxb69DdfG+djAr3zQFMcCzsPpA0453kCCS2u8+wv/kIfEP/ubBxLY3mlJZaWl5LjdUERJ7hWkl4SXPF6fFmKNpIqYy568aztyYm+dUioGeLH/RGQRxFmARkZkwCWCYFJilEkSVDX/g8IiIq7LUBCQivaAQVIRdFRdhU79Mj2+WZv80ezAALB323v1vhv7SjA6+XL4ZqOYjE10SqB4JBmnChQcwIAANHFgWpIz9/a6VGA0I4ASaVdgGyCCqDQbgFAaVoKoNJukxBFmzBorCDptA+yVW9QGPQBpYafXRmM/ALk+5P/XxmtROUSh17AFQ8jRblUkaY1T5vGCysmHNLi7ORhNtl6COam856OWg2TfoiFPAFWYXN6u92b3dxtnZ3SnBqvtwwvvd0EdYPCizhEBAAA";
-        const emptyWoff2 = base64ToUint8Array(emptyWoff2Base64)
-        for (const v of blocklist) {
-          win.document.fonts.add(new FontFace(v, emptyWoff2, { unicodeRange: "U+0" }))
-        }
-
-        const ffs = new Set<FontFace>()
-        useProxy(win.FontFaceSet.prototype, 'clear', {
-          apply() {
-            for (const f of ffs.values()) {
-              win.document.fonts.delete(f)
-            }
-            return ffs.clear()
-          }
-        })
-        useProxy(win.FontFaceSet.prototype, [
-          'add', 'delete', 'has',
-        ], (key) => ({
-          apply(target, thisArg, args) {
-            const res = Reflect.apply(target, thisArg, args)
-            Reflect.apply(ffs[key], ffs, args)
-            return res
-          },
-        }))
-        useProxy(win.FontFaceSet.prototype, [
-          Symbol.iterator, 'forEach', 'entries', 'keys', 'values',
-        ], (key) => ({
-          apply(target, thisArg, args) {
-            return Reflect.apply(ffs[key], ffs, args)
-          },
-        }))
-        useGetterProxy(win.FontFaceSet.prototype, 'size', (key) => ({
-          apply() { return Reflect.get(ffs, key) }
-        }))
-      }
-
-      /* FontFace */
-      if (win) {
-        useProxy(win, 'FontFace', {
-          construct: (target, args: ConstructorParameters<typeof FontFace>, newTarget) => {
-            const source = args[1]
-            if (typeof source === 'string' && source.startsWith('local(')) {
-              notify('strong.fonts')
-              const name = source.substring(source.indexOf('(') + 1, source.indexOf(')'));
-              if (name && !allowSet.has(name.replace(quotesReg, "").toLowerCase())) {
-                args[1] = `local("")`
-              }
-            }
-            return Reflect.construct(target, args, newTarget)
-          },
-        })
-      }
-
-      /* Canvas 2d */
-      if (worker) {
-        const fontSymbol = Symbol('font');
-
-        function parseFontString(fontStr: string) {
-          const match = fontStr.match(/^(.*?\d+px(?:\/\d+)?\s+)(.+)$/);
-          if (!match) {
-            return { prefix: "", families: [] };
-          }
-
-          const prefix = match[1].trim();
-          const familyPart = match[2];
-
-          const families = familyPart
-            .split(",")
-            .map(f => f.trim().replace(quotesReg, ""));
-
-          return { prefix, families };
-        }
-
-        [
-          worker.OffscreenCanvasRenderingContext2D,
-          // win?.CanvasRenderingContext2D,
-        ].forEach((intf) => {
-          if (!intf) return;
-
-          useSetterProxy(intf.prototype, 'font', (key, setter) => ({
-            apply(target, thisArg: CanvasRenderingContext2D, args) {
-              notify('strong.fonts')
-              const font = args[0]
-              if (font) {
-                const { prefix, families } = parseFontString(font);
-                const fs = families.filter(f => allowSet.has(f.toLowerCase()));
-                if (fs.length === 0) {
-                  fs.push('sans-serif')
-                }
-                args[0] = `${prefix} ${fs.map(f => `"${f}"`).join(',')}`;
-                (thisArg as any)[fontSymbol] = font;
-              }
-              return setter.call(thisArg, args[0])
-            }
-          }))
-
-          useGetterProxy(intf.prototype, 'font', (key, getter) => ({
-            apply(target, thisArg: CanvasRenderingContext2D, args) {
-              notify('strong.fonts')
-              const font = (thisArg as any)[fontSymbol]
-              if (font) {
-                return font
-              }
-              return getter.call(thisArg)
-            }
-          }))
-        })
-      }
+      // Keep each font-detection surface isolated so browser-specific fixes remain testable.
+      const webFontFamilies = installFontCss(ctx, allowSet);
+      installFontFaceSet(ctx, blocklist);
+      installFontFace(ctx, allowSet);
+      installFontCanvas(ctx, allowSet, webFontFamilies);
     }
   },
 

@@ -1,0 +1,545 @@
+/*
+ * my-fingerprint: css.ts regression checks
+ * Run this whole file in the DevTools console of a page where my-fingerprint is enabled.
+ * The probe family must NOT be in the configured font allowlist.
+ * This script creates a temporary off-screen test root and removes it after the run.
+ */
+(async () => {
+  'use strict';
+
+  const PROBE = '__myfp_probe_not_allowed__';
+  const PROBE_LIST = `"${PROBE}", monospace`;
+  const CSS_RULE = `.myfp-probe { font-family: ${PROBE_LIST}; }`;
+  const results = [];
+  const objectUrls = [];
+  const root = document.createElement('div');
+  root.id = `myfp-css-regression-${Date.now()}`;
+  root.style.cssText = 'position:fixed;left:-10000px;top:0;width:500px;height:500px;overflow:hidden;';
+  document.documentElement.appendChild(root);
+
+  const wait = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+  const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+  function checkFontValue(style, element) {
+    const declaration = style?.getPropertyValue('font-family') ?? '';
+    const computed = element ? getComputedStyle(element).fontFamily : '';
+    const joined = `${declaration} ${computed}`.toLowerCase();
+    return {
+      pass: !!declaration && !joined.includes(PROBE.toLowerCase()) && joined.includes('monospace'),
+      declaration,
+      computed: computed || undefined,
+    };
+  }
+
+  function readRule(rule) {
+    return checkFontValue(rule?.style, null);
+  }
+
+  async function test(name, callback) {
+    try {
+      const detail = await callback();
+      const normalized = typeof detail === 'boolean' ? { pass: detail } : (detail ?? {});
+      results.push({ name, status: normalized.pass === true ? 'PASS' : normalized.pass === false ? 'FAIL' : 'INFO', ...normalized });
+    } catch (error) {
+      results.push({ name, status: 'ERROR', error: String(error?.stack || error) });
+    }
+  }
+
+  function makeElement(tag = 'div') {
+    const element = document.createElement(tag);
+    root.appendChild(element);
+    return element;
+  }
+
+  function makeStyle(css = CSS_RULE, parent = root) {
+    const style = document.createElement('style');
+    parent.appendChild(style);
+    style.textContent = css;
+    return style;
+  }
+
+  function waitForLink(link, timeoutMs = 8000) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('stylesheet load timeout')), timeoutMs);
+      link.addEventListener('load', () => { clearTimeout(timer); resolve(); }, { once: true });
+      link.addEventListener('error', () => { clearTimeout(timer); reject(new Error('stylesheet load error (possibly blocked by page CSP)')); }, { once: true });
+    });
+  }
+
+  function makeBlobUrl(text) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/css' }));
+    objectUrls.push(url);
+    return url;
+  }
+
+  // A. CSSStyleDeclaration: direct style writes and inline attributes.
+  await test('A1 style.fontFamily', () => {
+    const el = makeElement();
+    el.style.fontFamily = PROBE_LIST;
+    return checkFontValue(el.style, el);
+  });
+
+  await test('A2 style.font shorthand', () => {
+    const el = makeElement();
+    el.style.font = `16px ${PROBE_LIST}`;
+    return checkFontValue(el.style, el);
+  });
+
+  await test('A3 style.setProperty(font shorthand)', () => {
+    const el = makeElement();
+    el.style.setProperty('font', `16px ${PROBE_LIST}`);
+    return checkFontValue(el.style, el);
+  });
+
+  await test('A4 style.setProperty(font-family)', () => {
+    const el = makeElement();
+    el.style.setProperty('font-family', PROBE_LIST);
+    return checkFontValue(el.style, el);
+  });
+
+  await test('A5 style.cssText', () => {
+    const el = makeElement();
+    el.style.cssText = `font-family: ${PROBE_LIST};`;
+    return checkFontValue(el.style, el);
+  });
+
+  await test('A6 setAttribute(style)', () => {
+    const el = makeElement();
+    el.setAttribute('style', `font-family: ${PROBE_LIST};`);
+    return checkFontValue(el.style, el);
+  });
+
+  await test('A7 setAttributeNS(null, style)', () => {
+    const el = makeElement();
+    el.setAttributeNS(null, 'style', `font-family: ${PROBE_LIST};`);
+    return checkFontValue(el.style, el);
+  });
+
+  await test('A8 SVGElement.style.fontFamily', () => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    svg.appendChild(text);
+    root.appendChild(svg);
+    text.style.fontFamily = PROBE_LIST;
+    return checkFontValue(text.style, text);
+  });
+
+  // B. CSSOM: CSSStyleRule, CSSGroupingRule and CSSStyleSheet mutation methods.
+  await test('B1 CSSStyleSheet.insertRule', () => {
+    const sheet = new CSSStyleSheet();
+    sheet.insertRule(CSS_RULE, 0);
+    return readRule(sheet.cssRules[0]);
+  });
+
+  await test('B2 CSSGroupingRule.insertRule (@media)', () => {
+    const sheet = new CSSStyleSheet();
+    sheet.insertRule('@media all {}', 0);
+    const group = sheet.cssRules[0];
+    group.insertRule(CSS_RULE, 0);
+    return readRule(group.cssRules[0]);
+  });
+
+  await test('B3 nested @keyframes rule', () => {
+    const sheet = new CSSStyleSheet();
+    sheet.insertRule(`@keyframes myfpProbe { from { font-family: ${PROBE_LIST}; } }`, 0);
+    return readRule(sheet.cssRules[0]?.cssRules?.[0]);
+  });
+
+  await test('B4 CSSStyleRule.style.fontFamily setter', () => {
+    const sheet = new CSSStyleSheet();
+    sheet.insertRule('.myfp-rule { font-family: monospace; }', 0);
+    const style = sheet.cssRules[0].style;
+    style.fontFamily = PROBE_LIST;
+    return readRule(sheet.cssRules[0]);
+  });
+
+  await test('B5 CSSStyleSheet.replaceSync', () => {
+    if (typeof CSSStyleSheet.prototype.replaceSync !== 'function') return { status: 'SKIP', reason: 'replaceSync unsupported' };
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(CSS_RULE);
+    return readRule(sheet.cssRules[0]);
+  });
+
+  await test('B6 CSSStyleSheet.replace', async () => {
+    if (typeof CSSStyleSheet.prototype.replace !== 'function') return { status: 'SKIP', reason: 'replace unsupported' };
+    const sheet = new CSSStyleSheet();
+    await sheet.replace(CSS_RULE);
+    return readRule(sheet.cssRules[0]);
+  });
+
+  // C. <style> content mutation and DOM insertion APIs.
+  await test('C1 connected style.textContent', () => {
+    const style = document.createElement('style');
+    root.appendChild(style);
+    style.textContent = CSS_RULE;
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('C2 Text.data setter', () => {
+    const style = makeStyle('.myfp-probe { font-family: monospace; }');
+    style.firstChild.data = CSS_RULE;
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('C3 Text.appendData()', () => {
+    const style = makeStyle('');
+    const textNode = document.createTextNode(CSS_RULE);
+    style.appendChild(textNode);
+    textNode.appendData(' ');
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('C4 Text.nodeValue setter', () => {
+    const style = makeStyle('.myfp-probe { font-family: monospace; }');
+    style.firstChild.nodeValue = CSS_RULE;
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('C5 Element.innerHTML inserts style', () => {
+    const host = makeElement();
+    host.innerHTML = `<style>${CSS_RULE}</style>`;
+    return readRule(host.querySelector('style').sheet.cssRules[0]);
+  });
+
+  await test('C6 Node.appendChild inserts style', () => {
+    const host = makeElement();
+    const style = document.createElement('style');
+    style.textContent = CSS_RULE;
+    host.appendChild(style);
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('C7 Node.insertBefore inserts style', () => {
+    const host = makeElement();
+    const marker = document.createElement('i');
+    host.appendChild(marker);
+    const style = document.createElement('style');
+    style.textContent = CSS_RULE;
+    host.insertBefore(style, marker);
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('C8 Node.replaceChild inserts style', () => {
+    const host = makeElement();
+    const oldNode = document.createElement('i');
+    host.appendChild(oldNode);
+    const style = document.createElement('style');
+    style.textContent = CSS_RULE;
+    host.replaceChild(style, oldNode);
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('C9 ParentNode.append inserts style', () => {
+    const host = makeElement();
+    const style = document.createElement('style');
+    style.textContent = CSS_RULE;
+    host.append(style);
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('C10 ParentNode.prepend inserts style', () => {
+    const host = makeElement();
+    const style = document.createElement('style');
+    style.textContent = CSS_RULE;
+    host.prepend(style);
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('C11 ParentNode.replaceChildren inserts style', () => {
+    const host = makeElement();
+    const style = document.createElement('style');
+    style.textContent = CSS_RULE;
+    host.replaceChildren(style);
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('C12 insertAdjacentHTML inserts style', () => {
+    const host = makeElement();
+    host.insertAdjacentHTML('beforeend', `<style>${CSS_RULE}</style>`);
+    return readRule(host.querySelector('style').sheet.cssRules[0]);
+  });
+
+  await test('C13 insertAdjacentText writes style text', () => {
+    const style = makeStyle('');
+    style.insertAdjacentText('beforeend', CSS_RULE);
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('C14 Range.insertNode inserts style', () => {
+    const host = makeElement();
+    const style = document.createElement('style');
+    style.textContent = CSS_RULE;
+    const range = document.createRange();
+    range.selectNodeContents(host);
+    range.collapse(true);
+    range.insertNode(style);
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  // D. Linked stylesheets and @import. Blob URLs are same-origin and avoid external dependencies.
+  await test('D1 dynamically inserted linked stylesheet', async () => {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = makeBlobUrl(CSS_RULE);
+    const loaded = waitForLink(link);
+    root.appendChild(link);
+    await loaded;
+    return readRule(link.sheet.cssRules[0]);
+  });
+
+  await test('D2 linked stylesheet href replacement', async () => {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = makeBlobUrl('.myfp-probe { color: rgb(1, 2, 3); }');
+    let loaded = waitForLink(link);
+    root.appendChild(link);
+    await loaded;
+
+    loaded = waitForLink(link);
+    link.href = makeBlobUrl(CSS_RULE);
+    await loaded;
+    return readRule(link.sheet.cssRules[0]);
+  });
+
+  await test('D3 Document.styleSheets getter traverses linked sheets', async () => {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = makeBlobUrl(CSS_RULE);
+    const loaded = waitForLink(link);
+    root.appendChild(link);
+    await loaded;
+    const sheet = Array.from(document.styleSheets).find(item => item.ownerNode === link);
+    if (!sheet) throw new Error('linked stylesheet not found in document.styleSheets');
+    return readRule(sheet.cssRules[0]);
+  });
+
+  await test('D4 @import stylesheet', async () => {
+    const importedUrl = makeBlobUrl(CSS_RULE);
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = makeBlobUrl(`@import url("${importedUrl}");`);
+    const loaded = waitForLink(link);
+    root.appendChild(link);
+    await loaded;
+    const importRule = link.sheet.cssRules[0];
+    if (!importRule?.styleSheet) throw new Error('@import CSSStyleSheet unavailable');
+    return readRule(importRule.styleSheet.cssRules[0]);
+  });
+
+  // E. Shadow DOM and Declarative Shadow DOM.
+  await test('E1 open ShadowRoot.innerHTML', () => {
+    const host = makeElement();
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `<style>${CSS_RULE}</style>`;
+    return readRule(shadow.querySelector('style').sheet.cssRules[0]);
+  });
+
+  await test('E2 closed ShadowRoot.innerHTML', () => {
+    const host = makeElement();
+    const shadow = host.attachShadow({ mode: 'closed' });
+    shadow.innerHTML = `<style>${CSS_RULE}</style>`;
+    return readRule(shadow.querySelector('style').sheet.cssRules[0]);
+  });
+
+  await test('E3 closed ShadowRoot observes later style insertions', async () => {
+    const host = makeElement();
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const style = document.createElement('style');
+    style.textContent = CSS_RULE;
+    shadow.append(style);
+    await wait(0);
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('E4 ShadowRoot.append()', () => {
+    const host = makeElement();
+    const shadow = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = CSS_RULE;
+    shadow.append(style);
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  await test('E5 Element.setHTMLUnsafe() creates DSD (immediate + after MutationObserver)', async () => {
+    if (typeof Element.prototype.setHTMLUnsafe !== 'function') {
+      return { status: 'SKIP', reason: 'setHTMLUnsafe unsupported' };
+    }
+
+    // Use a nested element as the DSD host, matching the real setHTMLUnsafe parsing path.
+    const container = makeElement();
+    container.setHTMLUnsafe(`
+      <section id="myfp-dsd-host">
+        <template shadowrootmode="open">
+          <style>
+            .probe {
+              font-family: "${PROBE}", monospace;
+            }
+          </style>
+          <span class="probe">DSD font probe</span>
+        </template>
+      </section>
+    `);
+
+    const host = container.querySelector('#myfp-dsd-host');
+    const shadow = host?.shadowRoot;
+    const style = shadow?.querySelector('style');
+    const probe = shadow?.querySelector('.probe');
+
+    if (!shadow || !style || !probe) {
+      return {
+        pass: false,
+        shadowRootCreated: !!shadow,
+        styleFound: !!style,
+        probeFound: !!probe,
+      };
+    }
+
+    const readResult = () => {
+      const rule = style.sheet?.cssRules?.[0];
+      const declaration = rule?.style.getPropertyValue('font-family') ?? null;
+      const cssText = rule?.style.cssText ?? null;
+      const computed = getComputedStyle(probe).fontFamily;
+      const joined = `${declaration ?? ''} ${cssText ?? ''} ${computed ?? ''}`.toLowerCase();
+
+      return {
+        pass: !!declaration && !joined.includes(PROBE.toLowerCase()) && joined.includes('monospace'),
+        declaration,
+        cssText,
+        computed: computed || null,
+      };
+    };
+
+    const immediate = readResult();
+
+    // setTimeout(0) allows queued MutationObserver callbacks to run before the second read.
+    await wait(0);
+
+    const afterMutationObserver = readResult();
+
+    return {
+      // Both reads must be clean: a transient leak before observer delivery is still a regression.
+      pass: immediate.pass && afterMutationObserver.pass,
+      shadowRootCreated: true,
+      styleFound: true,
+      probeFound: true,
+      declaration: afterMutationObserver.declaration,
+      cssText: afterMutationObserver.cssText,
+      computed: afterMutationObserver.computed,
+      immediate,
+      afterMutationObserver,
+    };
+  });
+
+  await test('E6 ShadowRoot.setHTMLUnsafe() creates nested DSD', () => {
+    const host = makeElement();
+    const outer = host.attachShadow({ mode: 'open' });
+    if (typeof outer.setHTMLUnsafe !== 'function') return { status: 'SKIP', reason: 'ShadowRoot.setHTMLUnsafe unsupported' };
+    outer.setHTMLUnsafe(`<section><template shadowrootmode="open"><style>${CSS_RULE}</style></template></section>`);
+    const nested = outer.querySelector('section')?.shadowRoot;
+    if (!nested) throw new Error('Nested Declarative ShadowRoot was not created');
+    return readRule(nested.querySelector('style').sheet.cssRules[0]);
+  });
+
+  // F. CSSOM deletion must revoke stale Web Font exemptions.
+  await test('F1 deleteRule revokes Web Font exemption', () => {
+    if (!('adoptedStyleSheets' in Document.prototype) || typeof CSSStyleSheet.prototype.replaceSync !== 'function') {
+      return { status: 'SKIP', reason: 'Constructed/adopted stylesheets unsupported' };
+    }
+    const family = `__myfp_deleted_${Date.now()}`;
+    const sheet = new CSSStyleSheet();
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    sheet.replaceSync(`@font-face { font-family: "${family}"; src: url(data:font/woff2;base64,d09GMgABAAAAAA==); }`);
+
+    const style = makeStyle(`.myfp-delete-probe { font-family: "${family}", monospace; }`);
+    const before = style.sheet.cssRules[0].style.getPropertyValue('font-family');
+    sheet.deleteRule(0);
+    const after = style.sheet.cssRules[0].style.getPropertyValue('font-family');
+
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter(item => item !== sheet);
+    return {
+      pass: before.toLowerCase().includes(family.toLowerCase()) &&
+        !after.toLowerCase().includes(family.toLowerCase()),
+      before,
+      after,
+    };
+  });
+
+  // G. Detached constructed stylesheets must not grant a Web Font exemption.
+  await test('G1 detached stylesheet does not register Web Fonts', () => {
+    const family = `__myfp_detached_${Date.now()}`;
+    const sheet = new CSSStyleSheet();
+    sheet.insertRule(`@font-face { font-family: "${family}"; src: url(data:font/woff2;base64,d09GMgABAAAAAA==); }`, 0);
+
+    const style = makeStyle(`.myfp-detached-probe { font-family: "${family}", monospace; }`);
+    const usage = style.sheet.cssRules[0].style.getPropertyValue('font-family');
+    return {
+      pass: !usage.toLowerCase().includes(family.toLowerCase()),
+      usage
+    };
+  });
+
+  // H. Adoption must discover rules created before the stylesheet was attached.
+  await test('H1 adoptedStyleSheets registers existing Web Fonts', () => {
+    if (!('adoptedStyleSheets' in Document.prototype) || typeof CSSStyleSheet.prototype.replaceSync !== 'function') {
+      return { status: 'SKIP', reason: 'Constructed/adopted stylesheets unsupported' };
+    }
+    const family = `__myfp_adopted_${Date.now()}`;
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`@font-face { font-family: "${family}"; src: url(data:font/woff2;base64,d09GMgABAAAAAA==); }`);
+    document.adoptedStyleSheets.push(sheet);
+
+    const style = makeStyle(`.myfp-adopted-probe { font-family: "${family}", monospace; }`);
+    const usage = style.sheet.cssRules[0].style.getPropertyValue('font-family');
+    document.adoptedStyleSheets.splice(document.adoptedStyleSheets.indexOf(sheet), 1);
+    return {
+      pass: usage.toLowerCase().includes(family.toLowerCase()),
+      usage
+    };
+  });
+
+  // I. Wait for MutationObserver delivery, then recheck a late-added style source.
+  await test('I1 late-inserted style subtree (final state)', async () => {
+    const host = makeElement();
+    await nextFrame();
+    const style = document.createElement('style');
+    style.textContent = CSS_RULE;
+    host.appendChild(style);
+    await nextFrame();
+    return readRule(style.sheet.cssRules[0]);
+  });
+
+  // Allow pending mutation/load callbacks to settle before cleanup.
+  await wait(50);
+  const passed = results.filter(item => item.status === 'PASS').length;
+  const failed = results.filter(item => item.status === 'FAIL' || item.status === 'ERROR');
+  const skipped = results.filter(item => item.status === 'SKIP');
+
+  console.group(`my-fingerprint css.ts regression: ${passed}/${results.length} passed`);
+  console.table(results.map(({ name, status, declaration, cssText, computed, immediate, afterMutationObserver, shadowRootCreated, styleFound, probeFound, reason, error }) => ({
+    test: name,
+    status,
+    declaration,
+    computed,
+    immediateDeclaration: immediate?.declaration,
+    immediateComputed: immediate?.computed,
+    finalDeclaration: afterMutationObserver?.declaration,
+    finalComputed: afterMutationObserver?.computed,
+    cssText,
+    shadowRootCreated,
+    styleFound,
+    probeFound,
+    reason,
+    error: error ? error.split('\n')[0] : undefined,
+  })));
+  if (failed.length) console.error('Failed tests:', failed);
+  if (skipped.length) console.warn('Skipped tests:', skipped);
+  console.groupEnd();
+
+  for (const url of objectUrls) URL.revokeObjectURL(url);
+  root.remove();
+
+  return {
+    summary: { total: results.length, passed, failed: failed.length, skipped: skipped.length },
+    results,
+  };
+})();

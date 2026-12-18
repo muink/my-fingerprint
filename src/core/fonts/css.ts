@@ -1,0 +1,1139 @@
+import { notify } from '../utils';
+import { splitCssList } from './css-parser';
+
+import type { FingerprintContext } from '../core';
+
+/**
+ * Filter system-font family names at CSS declaration, CSSOM and DOM insertion boundaries.
+ * Stylesheet traversal also covers linked sheets, constructed sheets and open ShadowRoots.
+ */
+export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): Set<string> {
+  const { win, newProxy, useProxy, useSetterProxy, useGetterProxy } = ctx;
+  const webFontFamilies = new Set<string>();
+  const originalFontFamilies = new WeakMap<CSSStyleDeclaration, string>();
+  const trackedFontStyles = new Set<CSSStyleDeclaration>();
+  const filteringFontStyles = new WeakSet<CSSStyleDeclaration>();
+  let refreshingFontStyles = false;
+  let rebuildWebFontRegistry = () => {};
+
+  const rememberFontStyle = (style: CSSStyleDeclaration, value: string) => {
+    originalFontFamilies.set(style, value);
+    trackedFontStyles.add(style);
+  };
+
+  /* DOM font metrics */
+  if (win?.CSSStyleDeclaration) {
+    const genericFamilies = new Set([
+      'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy',
+      'system-ui', 'ui-serif', 'ui-sans-serif', 'ui-monospace',
+      'ui-rounded', 'math', 'emoji', 'fangsong',
+    ]);
+    const cssWideKeywords = new Set([
+      'inherit', 'initial', 'unset', 'revert', 'revert-layer',
+    ]);
+
+    // Web fonts declared by the page are not installed system fonts and must
+    // remain usable even when their family names are absent from the allowlist.
+
+    const normalizeFamilyName = (value: string) => value
+      .trim()
+      .replace(/^(['"])(.*)\1$/, '$2')
+      .trim()
+      .toLowerCase();
+
+    const splitFontFamilies = splitCssList;
+    const splitCssSources = splitCssList;
+
+    function filterFontFamilies(value: string) {
+      const trimmed = value.trim();
+      if (!trimmed || cssWideKeywords.has(trimmed.toLowerCase())) {
+        return value;
+      }
+
+      const families = splitFontFamilies(value);
+      const filtered = families.filter((family) => {
+        if (!family) return false;
+
+        // Keep CSS variables intact; their value is resolved by the browser.
+        if (/^var\(/i.test(family)) return true;
+
+        const name = family
+          .replace(/^(['"])(.*)\1$/, '$2')
+          .trim()
+          .toLowerCase();
+
+        return (
+          genericFamilies.has(name) ||
+          allowSet.has(name) ||
+          webFontFamilies.has(name)
+        );
+      });
+
+      const result = filtered.length > 0 ? filtered.join(', ') : 'sans-serif';
+      if (result !== value) notify('strong.fonts');
+      return result;
+    }
+
+    const styleProto = win.CSSStyleDeclaration.prototype;
+
+    useProxy(styleProto, 'setProperty', {
+      apply(target, thisArg: CSSStyleDeclaration, args: Parameters<CSSStyleDeclaration['setProperty']>) {
+        const property = typeof args[0] === 'string' ? args[0].toLowerCase() : '';
+        const value = args[1];
+
+        if (property === 'font-family' && typeof value === 'string') {
+          if (!filteringFontStyles.has(thisArg)) {
+            rememberFontStyle(thisArg, value);
+          }
+          args[1] = filterFontFamilies(value);
+        }
+
+        const result = Reflect.apply(target, thisArg, args);
+
+        if (property === 'font' && typeof thisArg.fontFamily === 'string') {
+          const current = thisArg.fontFamily;
+          if (current && !filteringFontStyles.has(thisArg)) {
+            rememberFontStyle(thisArg, current);
+          }
+          const filtered = filterFontFamilies(current);
+          if (filtered !== current) {
+            filteringFontStyles.add(thisArg);
+            try {
+              thisArg.fontFamily = filtered;
+            } finally {
+              filteringFontStyles.delete(thisArg);
+            }
+          }
+        }
+
+        return result;
+      }
+    });
+
+    /*
+     * CSSStyleDeclaration exposes fontFamily/font as named properties in Chromium.
+     * They are not ordinary own accessors, so useSetterProxy() cannot hook them.
+     * Wrap the style getter and proxy the returned declaration instead.
+     */
+    const styleCache = new WeakMap<CSSStyleDeclaration, CSSStyleDeclaration>();
+    const styleTargets = new WeakMap<object, CSSStyleDeclaration>();
+
+    // CSS rule style getters may already return a wrapped declaration in Chromium.
+    // Always normalize nested proxies to the original CSSStyleDeclaration so cache
+    // entries, tracked styles and WeakMap keys use one stable object identity.
+    const unwrapStyle = (style: CSSStyleDeclaration): CSSStyleDeclaration => {
+      let target = style;
+      let raw: CSSStyleDeclaration | undefined;
+      while ((raw = styleTargets.get(target))) {
+        target = raw;
+      }
+      return target;
+    };
+
+    const wrapStyle = (style: CSSStyleDeclaration): CSSStyleDeclaration => {
+      const targetStyle = unwrapStyle(style);
+      const cached = styleCache.get(targetStyle);
+      if (cached) return cached;
+
+      const methods = new Map<PropertyKey, Function>();
+      let proxy: CSSStyleDeclaration;
+
+      proxy = newProxy(targetStyle, {
+        get(target, property) {
+          const value = Reflect.get(target, property, target);
+          if (typeof value !== 'function' || property === 'constructor') {
+            return value;
+          }
+
+          const cachedMethod = methods.get(property);
+          if (cachedMethod) return cachedMethod;
+
+          const method = newProxy(value, {
+            apply(fn, thisArg, args) {
+              const receiver =
+                thisArg != null &&
+                (typeof thisArg === 'object' || typeof thisArg === 'function')
+                  ? styleTargets.get(thisArg) ?? thisArg
+                  : thisArg;
+
+              return Reflect.apply(fn, receiver, args);
+            }
+          });
+          methods.set(property, method);
+          return method;
+        },
+
+        set(target, property, value) {
+          const result = Reflect.set(target, property, value, target);
+          if (
+            result &&
+            (property === 'fontFamily' || property === 'font' || property === 'cssText')
+          ) {
+            const current = target.fontFamily;
+            if (current) {
+              rememberFontStyle(target, current);
+              const filtered = filterFontFamilies(current);
+              if (filtered !== current) {
+                filteringFontStyles.add(target);
+                try {
+                  target.setProperty('font-family', filtered);
+                } finally {
+                  filteringFontStyles.delete(target);
+                }
+              }
+            }
+          }
+          return result;
+        }
+      });
+
+      styleCache.set(targetStyle, proxy);
+      styleTargets.set(proxy, targetStyle);
+      return proxy;
+    };
+
+    const filterStyleDeclaration = (style: CSSStyleDeclaration) => {
+      const target = unwrapStyle(style);
+      const current = target.getPropertyValue('font-family');
+      if (!current) return;
+
+      if (!originalFontFamilies.has(target)) {
+        rememberFontStyle(target, current);
+      }
+
+      const original = originalFontFamilies.get(target) ?? current;
+      const filtered = filterFontFamilies(original);
+      if (filtered !== current) {
+        filteringFontStyles.add(target);
+        try {
+          target.setProperty(
+            'font-family',
+            filtered,
+            target.getPropertyPriority('font-family')
+          );
+        } finally {
+          filteringFontStyles.delete(target);
+        }
+      }
+    };
+
+    // Firefox can retain CSSStyleProperties after their CSSRule is detached.
+    // Those declarations may still be readable, but writes can throw NS_ERROR_NOT_AVAILABLE.
+    const isStyleDeclarationAttached = (style: CSSStyleDeclaration): boolean => {
+      try {
+        let rule = style.parentRule;
+        if (!rule) return true;
+
+        while (rule.parentRule) {
+          const parent = rule.parentRule as CSSGroupingRule;
+          if (!Array.from(parent.cssRules).includes(rule)) return false;
+          rule = parent;
+        }
+
+        const sheet = rule.parentStyleSheet;
+        return !!sheet && Array.from(sheet.cssRules).includes(rule);
+      } catch {
+        return false;
+      }
+    };
+
+    // A page may declare a font-family before its @font-face rule is available.
+    // Re-evaluate prior declarations when a URL-backed web font is discovered.
+    const refreshTrackedFontStyles = () => {
+      if (refreshingFontStyles) return;
+      refreshingFontStyles = true;
+      try {
+        for (const style of Array.from(trackedFontStyles)) {
+          if (!isStyleDeclarationAttached(style)) {
+            trackedFontStyles.delete(style);
+            originalFontFamilies.delete(style);
+            continue;
+          }
+
+          try {
+            filterStyleDeclaration(style);
+          } catch (error) {
+            if (isStyleDeclarationAttached(style)) throw error;
+            trackedFontStyles.delete(style);
+            originalFontFamilies.delete(style);
+          }
+        }
+      } finally {
+        refreshingFontStyles = false;
+      }
+    };
+
+    const wrapStyleDescriptor = (proto: object) => {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, 'style');
+      if (!descriptor?.get || !descriptor.configurable) return;
+
+      const wrappedDescriptor: PropertyDescriptor = {
+        ...descriptor,
+        get: newProxy(descriptor.get, {
+          apply(target, thisArg, args) {
+            const style = Reflect.apply(target, thisArg, args) as CSSStyleDeclaration;
+            return style ? wrapStyle(style) : style;
+          }
+        }),
+      };
+
+      // Keep the native setter, but filter immediately after replacing the declaration.
+      if (descriptor.set) {
+        wrappedDescriptor.set = newProxy(descriptor.set, {
+          apply(target, thisArg, args) {
+            const result = Reflect.apply(target, thisArg, args);
+            const style = Reflect.apply(descriptor.get!, thisArg, []) as CSSStyleDeclaration;
+            if (style) {
+              const current = style.getPropertyValue('font-family');
+              if (current) rememberFontStyle(style, current);
+              filterStyleDeclaration(wrapStyle(style));
+            }
+            return result;
+          }
+        });
+      }
+
+      Object.defineProperty(proto, 'style', wrappedDescriptor);
+    };
+
+    const stylePrototypes = [
+      win.HTMLElement?.prototype,
+      win.SVGElement?.prototype,
+      (win as any).MathMLElement?.prototype,
+    ].filter((proto): proto is object => !!proto);
+
+    for (const proto of stylePrototypes) {
+      wrapStyleDescriptor(proto);
+    }
+
+    /*
+     * CSS rule declarations use their own style getters. Do not wrap
+     * CSSFontFaceRule: its font-family names a web-font face, not a
+     * requested system font.
+     */
+    const ruleStylePrototypes = [
+      (win as any).CSSStyleRule?.prototype,
+      (win as any).CSSKeyframeRule?.prototype,
+      (win as any).CSSPageRule?.prototype,
+      (win as any).CSSMarginRule?.prototype,
+    ].filter((proto): proto is object => !!proto);
+
+    for (const proto of ruleStylePrototypes) {
+      wrapStyleDescriptor(proto);
+    }
+
+    function filterStyleElement(element: HTMLStyleElement): void {
+      try {
+        const sheet = element.sheet;
+        if (sheet) filterStyleSheet(sheet);
+      } catch { }
+    }
+
+    const findStyleElement = (node: Node | null): HTMLStyleElement | null => {
+      let current = node;
+      while (current) {
+        if (
+          current.nodeType === 1 &&
+          (current as Element).localName === 'style'
+        ) {
+          return current as HTMLStyleElement;
+        }
+        current = current.parentNode;
+      }
+      return null;
+    };
+
+    const filterStyleOwner = (node: Node | null) => {
+      const owner = findStyleElement(node);
+      if (owner) filterStyleElement(owner);
+    };
+
+    let scanShadowRoots: ((node: Node) => void) | undefined;
+
+    const filterStyleTree = (node: Node | null) => {
+      if (!node) return;
+
+      if (node.nodeType === 1) {
+        const element = node as Element;
+        if (element.localName === 'style') {
+          filterStyleElement(element as HTMLStyleElement);
+        }
+        for (const style of Array.from(element.querySelectorAll('style'))) {
+          filterStyleElement(style as HTMLStyleElement);
+        }
+      } else if (node.nodeType === 9 || node.nodeType === 11) {
+        const root = node as Document | DocumentFragment;
+        for (const style of Array.from(root.querySelectorAll('style'))) {
+          filterStyleElement(style as HTMLStyleElement);
+        }
+      } else {
+        filterStyleOwner(node);
+      }
+
+      // querySelectorAll() does not cross Shadow DOM boundaries.
+      scanShadowRoots?.(node);
+    };
+
+    const collectStyleElements = (node: any): HTMLStyleElement[] => {
+      if (!node || typeof node !== 'object') return [];
+
+      const styles: HTMLStyleElement[] = [];
+      if (node.nodeType === 1 && node.localName === 'style') {
+        styles.push(node as HTMLStyleElement);
+      }
+      if (typeof node.querySelectorAll === 'function') {
+        styles.push(...Array.from(node.querySelectorAll('style')) as HTMLStyleElement[]);
+      }
+      return styles;
+    };
+
+    const collectStyleLinks = (node: any): HTMLLinkElement[] => {
+      if (!node || typeof node !== 'object') return [];
+
+      const links: HTMLLinkElement[] = [];
+      if (node.nodeType === 1 && node.localName === 'link') {
+        links.push(node as HTMLLinkElement);
+      }
+      if (typeof node.querySelectorAll === 'function') {
+        links.push(...Array.from(node.querySelectorAll('link')) as HTMLLinkElement[]);
+      }
+      return links;
+    };
+
+    const isFontFaceRule = (rule: CSSRule) => {
+      const FontFaceRule = (win as any).CSSFontFaceRule;
+      return !!(FontFaceRule && rule instanceof FontFaceRule) || rule.type === 5;
+    };
+
+    let replacingFontFaceRule = false;
+
+    // CSSFontFaceRule.style is read-only in Firefox. Replace the rule through
+    // its parent rule list instead of trying to mutate its descriptors.
+    const replaceFontFaceRule = (
+      rule: CSSRule,
+      style: CSSStyleDeclaration,
+      src: string
+    ): CSSRule | null => {
+      const parent = (rule as any).parentRule ?? (rule as any).parentStyleSheet;
+      if (!parent?.cssRules || typeof parent.deleteRule !== 'function' ||
+          typeof parent.insertRule !== 'function') {
+        return null;
+      }
+
+      const index = Array.from(parent.cssRules as CSSRuleList).indexOf(rule);
+      if (index < 0) return null;
+
+      const declarations: string[] = [];
+      let hasSrc = false;
+      for (let i = 0; i < style.length; i++) {
+        const name = style.item(i);
+        if (!name) continue;
+
+        const isSrc = name.toLowerCase() === 'src';
+        if (isSrc) hasSrc = true;
+        if (isSrc && !src) continue;
+
+        const value = isSrc ? src : style.getPropertyValue(name);
+        if (!value) continue;
+
+        const priority = style.getPropertyPriority(name);
+        declarations.push(name + ': ' + value + (priority ? ' !' + priority : '') + ';');
+      }
+
+      if (src && !hasSrc) declarations.push('src: ' + src + ';');
+
+      const ruleText = '@font-face { ' + declarations.join(' ') + ' }';
+      if (replacingFontFaceRule) return null;
+
+      replacingFontFaceRule = true;
+      try {
+        parent.insertRule(ruleText, index + 1);
+        try {
+          parent.deleteRule(index);
+        } catch {
+          parent.deleteRule(index + 1);
+          return null;
+        }
+        return parent.cssRules[index] ?? null;
+      } catch {
+        return null;
+      } finally {
+        replacingFontFaceRule = false;
+      }
+    };
+
+    const filterFontFaceRule = (rule: CSSRule) => {
+      if (!isFontFaceRule(rule)) return false;
+
+      let activeRule = rule as CSSFontFaceRule;
+      const style = activeRule.style;
+      if (!style) return true;
+
+      const src = style.getPropertyValue('src');
+      if (src) {
+        const sources = splitCssSources(src);
+        const keptSources = sources.filter((source) => {
+          const local = /^local\(\s*(?:(["'])(.*?)\1|([^)]*?))\s*\)$/i.exec(source);
+          if (local) {
+            const localFamily = normalizeFamilyName(local[2] ?? local[3] ?? '');
+            return localFamily.length > 0 && allowSet.has(localFamily);
+          }
+          return true;
+        });
+
+        const filteredSrc = keptSources.join(', ');
+        if (filteredSrc !== src) {
+          try {
+            if (filteredSrc) {
+              style.setProperty('src', filteredSrc, style.getPropertyPriority('src'));
+            } else {
+              style.removeProperty('src');
+            }
+          } catch {
+            const replacement = replaceFontFaceRule(rule, style, filteredSrc);
+            if (!replacement) return true;
+            activeRule = replacement as CSSFontFaceRule;
+          }
+        }
+      }
+
+      const activeStyle = activeRule.style;
+      const hasWebSource = splitCssSources(
+        activeStyle.getPropertyValue('src')
+      ).some((source) => /\burl\s*\(/i.test(source));
+
+      // Only a genuine URL-backed face is a page-provided web font. A local-only
+      // alias must not become a way to bypass the system-font allowlist.
+      if (hasWebSource) {
+        const family = activeStyle.getPropertyValue('font-family');
+        if (family) {
+          const name = normalizeFamilyName(family);
+          if (name) webFontFamilies.add(name);
+        }
+      }
+
+      return true;
+    };
+
+    // Collect @font-face declarations before filtering ordinary rules in the
+    // same stylesheet. This prevents stylesheet order from turning web fonts
+    // (including ligature icon fonts) into sans-serif fallbacks.
+    const collectWebFontRules = (
+      rules: CSSRuleList,
+      visited: WeakSet<CSSStyleSheet>
+    ) => {
+      for (let i = 0; i < rules.length; i++) {
+        const rule = rules[i];
+        filterFontFaceRule(rule);
+
+        const nestedRules = (rule as any).cssRules as CSSRuleList | undefined;
+        if (nestedRules) {
+          collectWebFontRules(nestedRules, visited);
+        }
+
+        const importedSheet = (rule as any).styleSheet as CSSStyleSheet | null;
+        if (importedSheet && !visited.has(importedSheet)) {
+          visited.add(importedSheet);
+          try {
+            collectWebFontRules(importedSheet.cssRules, visited);
+          } catch {
+            // Cross-origin imported stylesheets may deny CSSOM access.
+          }
+        }
+      }
+    };
+
+    const collectWebFontFamilies = (sheet: CSSStyleSheet) => {
+      const previousSize = webFontFamilies.size;
+      const visited = new WeakSet<CSSStyleSheet>();
+      visited.add(sheet);
+      try {
+        collectWebFontRules(sheet.cssRules, visited);
+      } catch {
+        // Cross-origin stylesheets may deny CSSOM access.
+      }
+
+      if (webFontFamilies.size !== previousSize) {
+        refreshTrackedFontStyles();
+      }
+    };
+
+    function filterRule(rule: CSSRule): void {
+      // @font-face's font-family is a web-font definition, not a system-font request.
+      if (filterFontFaceRule(rule)) return;
+
+      const style = (rule as any).style as CSSStyleDeclaration | undefined;
+      if (style && typeof style.getPropertyValue === 'function') {
+        filterStyleDeclaration(wrapStyle(style));
+      }
+
+      const nestedRules = (rule as any).cssRules as CSSRuleList | undefined;
+      if (nestedRules) {
+        for (let i = 0; i < nestedRules.length; i++) {
+          filterRule(nestedRules[i]);
+        }
+      }
+
+      const importedSheet = (rule as any).styleSheet as CSSStyleSheet | null;
+      if (importedSheet) filterStyleSheet(importedSheet);
+    }
+
+    function filterStyleSheet(sheet: CSSStyleSheet): void {
+      try {
+        // Discover every web-font family first, then filter usages in a second pass.
+        collectWebFontFamilies(sheet);
+        const rules = sheet.cssRules;
+        for (let i = 0; i < rules.length; i++) {
+          filterRule(rules[i]);
+        }
+      } catch {
+        // Cross-origin stylesheets can expose a sheet but deny cssRules access.
+      }
+    }
+
+    // Some linked stylesheets can become available before discovery/load callbacks
+    // run. Filter again when page code obtains the stylesheet through these getters.
+    const linkPrototype = (win as any).HTMLLinkElement?.prototype;
+    if (linkPrototype) {
+      useGetterProxy(linkPrototype, 'sheet', (_, getter) => ({
+        apply(target, thisArg: HTMLLinkElement, args: any[]) {
+          const sheet = getter.call(thisArg) as CSSStyleSheet | null;
+          if (sheet) filterStyleSheet(sheet);
+          return sheet;
+        }
+      }));
+    }
+
+    const documentPrototype = win.Document?.prototype;
+    if (documentPrototype) {
+      useGetterProxy(documentPrototype, 'styleSheets', (_, getter) => ({
+        apply(target, thisArg: Document, args: any[]) {
+          const sheets = getter.call(thisArg) as StyleSheetList;
+          for (let i = 0; i < sheets.length; i++) {
+            filterStyleSheet(sheets[i] as CSSStyleSheet);
+          }
+          return sheets;
+        }
+      }));
+    }
+
+    /*
+     * Linked stylesheets are not reached through HTMLStyleElement.sheet.
+     * Process them when discovered and again after their load event.
+     */
+    const observedLinks = new WeakSet<HTMLLinkElement>();
+
+    const filterLinkStyleSheet = (link: HTMLLinkElement) => {
+      if (!link.relList.contains('stylesheet')) return;
+
+      try {
+        const sheet = link.sheet;
+        if (sheet) filterStyleSheet(sheet);
+      } catch {
+        // The browser may deny CSSOM access to a cross-origin stylesheet.
+      }
+    };
+
+    const observeStyleLink = (link: HTMLLinkElement) => {
+      if (!observedLinks.has(link)) {
+        observedLinks.add(link);
+        link.addEventListener('load', () => filterLinkStyleSheet(link));
+      }
+
+      // Handles already-loaded sheets and rel/href changes.
+      filterLinkStyleSheet(link);
+    };
+
+    const processStyleSources = (node: Node) => {
+      if (node.nodeType !== 1 && node.nodeType !== 9 && node.nodeType !== 11) {
+        return;
+      }
+
+      const root = node as ParentNode;
+      if (node.nodeType === 1) {
+        const element = node as Element;
+
+        if (element.localName === 'style') {
+          filterStyleElement(element as HTMLStyleElement);
+        } else if (element.localName === 'link') {
+          observeStyleLink(element as HTMLLinkElement);
+        }
+      }
+
+      for (const element of Array.from(
+        root.querySelectorAll('style, link[rel~="stylesheet"]')
+      )) {
+        if (element.localName === 'style') {
+          filterStyleElement(element as HTMLStyleElement);
+        } else if (element.localName === 'link') {
+          observeStyleLink(element as HTMLLinkElement);
+        }
+      }
+    };
+
+    const styleMutationObserverOptions: MutationObserverInit = {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['href', 'rel'],
+    };
+
+    const handleStyleMutations = (mutations: MutationRecord[]) => {
+      let stylesRemoved = false;
+
+      for (const mutation of mutations) {
+        if (mutation.type === 'childList') {
+          for (const node of Array.from(mutation.addedNodes)) {
+            processStyleSources(node);
+            scanShadowRoots?.(node);
+          }
+          for (const node of Array.from(mutation.removedNodes)) {
+            if (
+              collectStyleElements(node).length ||
+              collectStyleLinks(node).length ||
+              Array.from(observedShadowRoots).some(root =>
+                node === root.host || (node.nodeType === 1 && (node as Element).contains(root.host))
+              )
+            ) {
+              stylesRemoved = true;
+            }
+          }
+        } else if (
+          mutation.type === 'attributes' &&
+          mutation.target.nodeType === 1 &&
+          (mutation.target as Element).localName === 'link'
+        ) {
+          observeStyleLink(mutation.target as HTMLLinkElement);
+          stylesRemoved = true;
+        }
+      }
+
+      if (stylesRemoved) rebuildWebFontRegistry();
+    };
+
+    const observedShadowRoots = new Set<ShadowRoot>();
+
+    const observeShadowRoot = (root: ShadowRoot) => {
+      if (observedShadowRoots.has(root)) return;
+      observedShadowRoots.add(root);
+
+      processStyleSources(root);
+
+      const observer = new win.MutationObserver(handleStyleMutations);
+      observer.observe(root, styleMutationObserverOptions);
+
+      scanShadowRoots?.(root);
+    };
+
+    scanShadowRoots = (node: Node) => {
+      const elements: Element[] = [];
+
+      if (node.nodeType === 1) {
+        elements.push(node as Element);
+      }
+
+      if ('querySelectorAll' in node && typeof (node as ParentNode).querySelectorAll === 'function') {
+        elements.push(...Array.from((node as ParentNode).querySelectorAll('*')));
+      }
+
+      for (const element of elements) {
+        const root = element.shadowRoot;
+        if (root) observeShadowRoot(root);
+      }
+    };
+
+    // Rebuild from active document and ShadowRoot stylesheets so removed
+    // @font-face rules no longer keep their Web Font exemption.
+    rebuildWebFontRegistry = () => {
+      const sheets = new Set<CSSStyleSheet>();
+      const visitedRoots = new WeakSet<ShadowRoot>();
+
+      const collectSheets = (root: Document | ShadowRoot) => {
+        const styleSheets = (root as any).styleSheets as StyleSheetList | undefined;
+        if (styleSheets) {
+          for (let i = 0; i < styleSheets.length; i++) {
+            sheets.add(styleSheets[i] as CSSStyleSheet);
+          }
+        }
+
+        const adopted = (root as any).adoptedStyleSheets as CSSStyleSheet[] | undefined;
+        if (adopted) {
+          for (const sheet of adopted) sheets.add(sheet);
+        }
+
+        for (const element of Array.from(root.querySelectorAll('*'))) {
+          const shadowRoot = element.shadowRoot;
+          if (shadowRoot && !visitedRoots.has(shadowRoot)) {
+            visitedRoots.add(shadowRoot);
+            collectSheets(shadowRoot);
+          }
+        }
+      };
+
+      collectSheets(win.document);
+      for (const root of Array.from(observedShadowRoots)) {
+        if (!root.host.isConnected) {
+          observedShadowRoots.delete(root);
+          continue;
+        }
+        collectSheets(root);
+      }
+
+      const previous = new Set(webFontFamilies);
+      webFontFamilies.clear();
+
+      const visitedSheets = new WeakSet<CSSStyleSheet>();
+      for (const sheet of sheets) {
+        if (visitedSheets.has(sheet)) continue;
+        visitedSheets.add(sheet);
+        try {
+          collectWebFontRules(sheet.cssRules, visitedSheets);
+        } catch {
+          // Cross-origin stylesheets may deny CSSOM access.
+        }
+      }
+
+      if (
+        previous.size !== webFontFamilies.size ||
+        Array.from(previous).some((family) => !webFontFamilies.has(family))
+      ) {
+        refreshTrackedFontStyles();
+      }
+    };
+
+    // Constructed stylesheets can be adopted after their rules were created.
+    const adoptedSheetProxies = new WeakMap<CSSStyleSheet[], CSSStyleSheet[]>();
+    const wrapAdoptedSheets = (sheets: CSSStyleSheet[]) => {
+      const existing = adoptedSheetProxies.get(sheets);
+      if (existing) return existing;
+
+      const proxy = newProxy(sheets, {
+        get(target, property, receiver) {
+          if (typeof property === 'string' && [
+            'copyWithin', 'fill', 'pop', 'push', 'reverse',
+            'shift', 'sort', 'splice', 'unshift',
+          ].includes(property)) {
+            return (...args: any[]) => {
+              const result = Reflect.apply((Array.prototype as any)[property], target, args);
+              for (const sheet of target) filterStyleSheet(sheet);
+              rebuildWebFontRegistry();
+              return result;
+            };
+          }
+          return Reflect.get(target, property, receiver);
+        }
+      });
+
+      adoptedSheetProxies.set(sheets, proxy);
+      return proxy;
+    };
+    const adoptedStyleSheetsHandler = {
+      apply(target: Function, thisArg: Document | ShadowRoot, args: any[]) {
+        const result = Reflect.apply(target, thisArg, args);
+        for (const sheet of args[0] ?? []) filterStyleSheet(sheet);
+        rebuildWebFontRegistry();
+        return result;
+      }
+    };
+    for (const proto of [win.Document?.prototype, (win as any).ShadowRoot?.prototype]) {
+      if (!proto) continue;
+      const descriptor = Object.getOwnPropertyDescriptor(proto, 'adoptedStyleSheets');
+      if (descriptor?.get) {
+        useGetterProxy(proto, 'adoptedStyleSheets', (_, getter) => ({
+          apply(_target, thisArg, args) {
+            return wrapAdoptedSheets(getter.call(thisArg) as CSSStyleSheet[]);
+          }
+        }));
+      }
+      if (descriptor?.set) {
+        useSetterProxy(proto, 'adoptedStyleSheets', adoptedStyleSheetsHandler);
+      }
+    }
+
+    // Discover URL-backed @font-face declarations across all readable document
+    // stylesheets before filtering any family references. This avoids sheet-order
+    // dependent false positives when a font face is declared in another sheet.
+    const initialStyleSheets = Array.from(win.document.styleSheets) as CSSStyleSheet[];
+    for (const sheet of initialStyleSheets) {
+      collectWebFontFamilies(sheet);
+    }
+
+    // Scan existing document stylesheets and any open ShadowRoots already present.
+    processStyleSources(win.document);
+    for (const sheet of initialStyleSheets) {
+      filterStyleSheet(sheet);
+    }
+    scanShadowRoots(win.document);
+    rebuildWebFontRegistry();
+
+    // Observe dynamically inserted document styles and links.
+    const styleSourceObserver = new win.MutationObserver(handleStyleMutations);
+    styleSourceObserver.observe(win.document, styleMutationObserverOptions);
+
+    // A MutationObserver runs asynchronously and can discover a link only after
+    // insertion. Capture resource load events as a fallback for links whose load
+    // completes before the observer has attached a per-link listener.
+    win.document.addEventListener('load', (event: Event) => {
+      const target = event.target;
+      if (target && (target as Element).localName === 'link') {
+        filterLinkStyleSheet(target as HTMLLinkElement);
+      }
+    }, true);
+
+    function filterElementStyle(element: Element): void {
+      const style = (element as any).style as CSSStyleDeclaration | undefined;
+      if (style) {
+        const target = unwrapStyle(style);
+        const current = target.getPropertyValue('font-family');
+        if (current) rememberFontStyle(target, current);
+        filterStyleDeclaration(target);
+      }
+    }
+
+    // CSSStyleSheet and CSSGroupingRule parse declarations without calling setProperty().
+    const insertRuleHandler = {
+      apply(target: Function, thisArg: any, args: any[]) {
+        const index = Reflect.apply(target, thisArg, args) as number;
+        if (replacingFontFaceRule) return index;
+
+        try {
+          const rule = thisArg.cssRules?.[index] as CSSRule | undefined;
+          if (rule) {
+            filterRule(rule);
+            rebuildWebFontRegistry();
+          }
+        } catch { }
+        return index;
+      }
+    };
+
+    const styleSheetPrototype = (win as any).CSSStyleSheet?.prototype;
+    if (styleSheetPrototype) {
+      useProxy(styleSheetPrototype, 'insertRule', insertRuleHandler);
+      useProxy(styleSheetPrototype, 'replaceSync', {
+        apply(target: Function, thisArg: CSSStyleSheet, args: any[]) {
+          const result = Reflect.apply(target, thisArg, args);
+          filterStyleSheet(thisArg);
+          rebuildWebFontRegistry();
+          return result;
+        }
+      });
+      useProxy(styleSheetPrototype, 'replace', {
+        apply(target: Function, thisArg: CSSStyleSheet, args: any[]) {
+          const promise = Reflect.apply(target, thisArg, args) as Promise<CSSStyleSheet>;
+          return promise.then((sheet) => {
+            filterStyleSheet(sheet);
+            rebuildWebFontRegistry();
+            return sheet;
+          });
+        }
+      });
+    }
+
+    const groupingRulePrototype = (win as any).CSSGroupingRule?.prototype;
+    if (groupingRulePrototype) {
+      useProxy(groupingRulePrototype, 'insertRule', insertRuleHandler);
+      useProxy(groupingRulePrototype, 'deleteRule', {
+        apply(target: Function, thisArg: CSSGroupingRule, args: any[]) {
+          const result = Reflect.apply(target, thisArg, args);
+          if (!replacingFontFaceRule) rebuildWebFontRegistry();
+          return result;
+        }
+      });
+    }
+    if (styleSheetPrototype) {
+      useProxy(styleSheetPrototype, 'deleteRule', {
+        apply(target: Function, thisArg: CSSStyleSheet, args: any[]) {
+          const result = Reflect.apply(target, thisArg, args);
+          if (!replacingFontFaceRule) rebuildWebFontRegistry();
+          return result;
+        }
+      });
+    }
+
+    // CSS text in a connected <style> element is parsed into a stylesheet immediately.
+    useSetterProxy(win.Node.prototype, ['textContent', 'nodeValue'], {
+      apply(target, thisArg, args) {
+        const result = Reflect.apply(target, thisArg, args);
+        filterStyleOwner(thisArg as Node);
+        return result;
+      }
+    });
+
+    useSetterProxy(win.Element.prototype, 'innerHTML', {
+      apply(target, thisArg, args) {
+        const result = Reflect.apply(target, thisArg, args);
+        filterStyleTree(thisArg as Node);
+        return result;
+      }
+    });
+
+    // ShadowRoot has its own innerHTML setter; Element.prototype does not cover it.
+    // Closed roots are not discoverable through element.shadowRoot.
+    useProxy(win.Element.prototype, 'attachShadow', {
+      apply(target, thisArg: Element, args: [ShadowRootInit]) {
+        const root = Reflect.apply(target, thisArg, args) as ShadowRoot;
+        observeShadowRoot(root);
+        return root;
+      }
+    });
+
+    const shadowRootPrototype = (win as any).ShadowRoot?.prototype;
+    if (shadowRootPrototype) {
+      useSetterProxy(shadowRootPrototype, 'innerHTML', {
+        apply(target, thisArg: ShadowRoot, args) {
+          const result = Reflect.apply(target, thisArg, args);
+          filterStyleTree(thisArg);
+          return result;
+        }
+      });
+    }
+
+    // setHTMLUnsafe() can create Declarative Shadow Roots while parsing a fragment.
+    // Scan the host subtree afterwards and install observers on each discovered open root.
+    const setHTMLUnsafeHandler = {
+      apply(target: Function, thisArg: Element | ShadowRoot, args: any[]) {
+        const result = Reflect.apply(target, thisArg, args);
+        processStyleSources(thisArg as Node);
+        scanShadowRoots?.(thisArg as Node);
+        return result;
+      }
+    };
+
+    useProxy(win.Element.prototype as any, 'setHTMLUnsafe' as any, setHTMLUnsafeHandler);
+    if (shadowRootPrototype) {
+      useProxy(shadowRootPrototype, 'setHTMLUnsafe' as any, setHTMLUnsafeHandler);
+    }
+
+    const characterDataPrototype = (win as any).CharacterData?.prototype;
+    if (characterDataPrototype) {
+      useSetterProxy(characterDataPrototype, 'data', {
+        apply(target, thisArg, args) {
+          const result = Reflect.apply(target, thisArg, args);
+          filterStyleOwner(thisArg as Node);
+          return result;
+        }
+      });
+      useProxy(characterDataPrototype, [
+        'appendData', 'deleteData', 'insertData', 'replaceData',
+      ], {
+        apply(target, thisArg, args) {
+          const result = Reflect.apply(target, thisArg, args);
+          filterStyleOwner(thisArg as Node);
+          return result;
+        }
+      });
+    }
+
+    // Capture style elements before insertion because DocumentFragments are emptied by insertion.
+    const nodeInsertionHandler = {
+      apply(target: Function, thisArg: Node, args: any[]) {
+        const styles = collectStyleElements(args[0]);
+        const links = collectStyleLinks(args[0]);
+        // Attach before native insertion starts the stylesheet fetch.
+        for (const link of links) observeStyleLink(link);
+        const result = Reflect.apply(target, thisArg, args);
+        filterStyleOwner(thisArg);
+        for (const style of styles) filterStyleElement(style);
+        for (const link of links) filterLinkStyleSheet(link);
+        return result;
+      }
+    };
+
+    useProxy(win.Node.prototype, [
+      'appendChild', 'insertBefore', 'replaceChild',
+    ], nodeInsertionHandler);
+
+    const parentNodeHandler = {
+      apply(target: Function, thisArg: Node, args: any[]) {
+        const styles = args.flatMap((value) => collectStyleElements(value));
+        const links = args.flatMap((value) => collectStyleLinks(value));
+        // Register link listeners before append()/prepend()/replaceChildren() starts fetching.
+        for (const link of links) observeStyleLink(link);
+        const result = Reflect.apply(target, thisArg, args);
+        filterStyleOwner(thisArg);
+        for (const style of styles) filterStyleElement(style);
+        for (const link of links) filterLinkStyleSheet(link);
+        return result;
+      }
+    };
+
+    const parentNodePrototypes = [
+      win.Element?.prototype,
+      win.Document?.prototype,
+      win.DocumentFragment?.prototype,
+    ].filter((proto) => proto != null);
+
+    for (const proto of parentNodePrototypes) {
+      useProxy(proto, ['append', 'prepend', 'replaceChildren'], parentNodeHandler);
+    }
+
+    // ShadowRoot exposes ParentNode methods on its own prototype in Chromium.
+    // Hook it explicitly rather than relying on DocumentFragment inheritance.
+    const shadowRootParentPrototype = (win as any).ShadowRoot?.prototype;
+    if (shadowRootParentPrototype) {
+      useProxy(shadowRootParentPrototype, [
+        'append', 'prepend', 'replaceChildren',
+      ], parentNodeHandler);
+    }
+
+    const adjacentContentHandler = {
+      apply(target: Function, thisArg: Element, args: any[]) {
+        const result = Reflect.apply(target, thisArg, args);
+        filterStyleOwner(thisArg);
+
+        if (typeof args[0] === 'string') {
+          const position = args[0].toLowerCase();
+          const root = position === 'beforebegin' || position === 'afterend'
+            ? thisArg.parentNode
+            : thisArg;
+          filterStyleTree(root);
+        }
+
+        return result;
+      }
+    };
+
+    useProxy(win.Element.prototype, [
+      'insertAdjacentHTML', 'insertAdjacentText',
+    ], adjacentContentHandler);
+
+    if (typeof (win.Range.prototype as any).insertNode === 'function') {
+      useProxy(win.Range.prototype, 'insertNode', {
+        apply(target: Function, thisArg: Range, args: any[]) {
+          const styles = collectStyleElements(args[0]);
+          const result = Reflect.apply(target, thisArg, args);
+          filterStyleOwner(thisArg.commonAncestorContainer);
+          for (const style of styles) filterStyleElement(style);
+          return result;
+        }
+      });
+    }
+
+    // setAttribute() writes the style attribute directly, bypassing style setters.
+    useProxy(win.Element.prototype, 'setAttribute', {
+      apply(target, thisArg: Element, args) {
+        const result = Reflect.apply(target, thisArg, args);
+        if (typeof args[0] === 'string' && args[0].toLowerCase() === 'style') {
+          filterElementStyle(thisArg);
+        }
+        return result;
+      }
+    });
+
+    useProxy(win.Element.prototype, 'setAttributeNS', {
+      apply(target, thisArg: Element, args) {
+        const result = Reflect.apply(target, thisArg, args);
+        if (
+          args[0] == null &&
+          typeof args[1] === 'string' &&
+          args[1].toLowerCase() === 'style'
+        ) {
+          filterElementStyle(thisArg);
+        }
+        return result;
+      }
+    });
+  }
+  return webFontFamilies;
+}
