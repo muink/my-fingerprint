@@ -894,6 +894,71 @@
     );
   });
 
+  // O. Legacy HTML <font face> presentational hints.
+  const checkLegacyFontFace = (element) => {
+    const declaration = element?.getAttribute('face') ?? '';
+    const computed = element ? getComputedStyle(element).fontFamily : '';
+    const joined = `${declaration} ${computed}`.toLowerCase();
+    return {
+      pass: !!declaration &&
+        !joined.includes(PROBE.toLowerCase()) &&
+        declaration.toLowerCase().includes('monospace') &&
+        computed.toLowerCase().includes('monospace'),
+      declaration,
+      computed,
+    };
+  };
+
+  await test('O1 HTMLFontElement.face filters legacy font-family immediately', () => {
+    const element = makeElement('font');
+    element.face = PROBE_LIST;
+    return checkLegacyFontFace(element);
+  });
+
+  await test('O2 setAttribute(face) filters legacy font-family immediately', () => {
+    const element = makeElement('font');
+    element.setAttribute('face', PROBE_LIST);
+    return checkLegacyFontFace(element);
+  });
+
+  await test('O3 setAttributeNode(face) filters before insertion', () => {
+    const element = document.createElement('font');
+    const attribute = document.createAttribute('face');
+    attribute.value = PROBE_LIST;
+    element.setAttributeNode(attribute);
+    root.appendChild(element);
+    return checkLegacyFontFace(element);
+  });
+
+  await test('O4 HTML parsing filters legacy font face attributes', () => {
+    const host = makeElement();
+    host.innerHTML = `<font face="${PROBE_LIST.replaceAll('"', '&quot;')}">legacy probe</font>`;
+    return checkLegacyFontFace(host.querySelector('font'));
+  });
+
+  await test('O5 DOMParser filters detached legacy font face attributes', () => {
+    const parsed = new DOMParser().parseFromString(
+      `<font face="${PROBE_LIST.replaceAll('"', '&quot;')}">legacy probe</font>`,
+      'text/html'
+    );
+    const element = parsed.querySelector('font');
+    const detached = checkLegacyFontFace(element);
+    root.appendChild(element);
+    const inserted = checkLegacyFontFace(element);
+    return {
+      pass: detached.pass && inserted.pass,
+      detached,
+      inserted,
+    };
+  });
+
+  await test('O6 attached Attr.value changes filter legacy font face immediately', () => {
+    const element = makeElement('font');
+    element.setAttribute('face', 'monospace');
+    element.getAttributeNode('face').value = PROBE_LIST;
+    return checkLegacyFontFace(element);
+  });
+
   // Allow pending mutation/load callbacks to settle before cleanup.
   await wait(50);
   const passed = results.filter(item => item.status === 'PASS').length;
