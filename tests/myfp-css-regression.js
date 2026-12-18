@@ -846,6 +846,54 @@
     });
   });
 
+  // N. CSS custom properties may resolve to a blocked system-font family.
+  const checkResolvedFont = (element, declaration = '') => {
+    const computed = getComputedStyle(element).fontFamily;
+    const normalized = computed.toLowerCase();
+    return {
+      pass: !!computed &&
+        !normalized.includes(PROBE.toLowerCase()) &&
+        normalized.includes('monospace'),
+      declaration,
+      computed,
+    };
+  };
+
+  await test('N1 inline custom property cannot bypass font-family filtering', () => {
+    const element = makeElement();
+    element.style.setProperty('--myfp-font-probe', `"${PROBE}"`);
+    element.style.setProperty('font-family', 'var(--myfp-font-probe), monospace');
+    return checkResolvedFont(
+      element,
+      element.style.getPropertyValue('font-family')
+    );
+  });
+
+  await test('N2 inherited custom property cannot bypass stylesheet filtering', () => {
+    const parent = makeElement();
+    parent.style.setProperty('--myfp-font-probe', `"${PROBE}"`);
+    const child = document.createElement('span');
+    child.className = 'myfp-custom-font-probe';
+    parent.appendChild(child);
+    const style = makeStyle(
+      '.myfp-custom-font-probe { font-family: var(--myfp-font-probe), monospace; }'
+    );
+    const rule = style.sheet.cssRules[0];
+    return checkResolvedFont(child, rule.style.getPropertyValue('font-family'));
+  });
+
+  await test('N3 var() fallback cannot bypass font-family filtering', () => {
+    const element = makeElement();
+    element.style.setProperty(
+      'font-family',
+      `var(--myfp-missing-font, "${PROBE}"), monospace`
+    );
+    return checkResolvedFont(
+      element,
+      element.style.getPropertyValue('font-family')
+    );
+  });
+
   // Allow pending mutation/load callbacks to settle before cleanup.
   await wait(50);
   const passed = results.filter(item => item.status === 'PASS').length;
