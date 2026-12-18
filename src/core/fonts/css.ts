@@ -58,8 +58,8 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       const filtered = families.filter((family) => {
         if (!family) return false;
 
-        // Keep CSS variables intact; their value is resolved by the browser.
-        if (/^var\(/i.test(family)) return true;
+        // CSS variables are opaque here and may resolve to blocked system fonts.
+        if (/^var\(/i.test(family)) return false;
 
         const name = family
           .replace(/^(['"])(.*)\1$/, '$2')
