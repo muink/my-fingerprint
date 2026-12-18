@@ -1081,6 +1081,29 @@
     }
   });
 
+  await test('P5 Element.animate filters font shorthand keyframes', async () => {
+    if (typeof Element.prototype.animate !== 'function') {
+      return { status: 'SKIP', reason: 'Web Animations Element.animate unsupported' };
+    }
+    const element = makeElement();
+    const shorthand = `32px "${PROBE}", monospace`;
+    const animation = element.animate([
+      { font: shorthand, offset: 0 },
+      { font: shorthand, offset: 1 },
+    ], {
+      duration: 1000,
+      fill: 'both',
+    });
+    try {
+      animation.pause();
+      await animation.ready;
+      animation.currentTime = 500;
+      return checkAnimatedFont(element);
+    } finally {
+      animation.cancel();
+    }
+  });
+
   // Allow pending mutation/load callbacks to settle before cleanup.
   await wait(50);
   const passed = results.filter(item => item.status === 'PASS').length;
