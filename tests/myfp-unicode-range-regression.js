@@ -12,6 +12,7 @@
   'use strict';
 
   const BLOCKED_FONT = 'Segoe UI';
+  const SECOND_BLOCKED_FONT = '__myfp_blocked_local_candidate__';
   const ALLOWED_FONT = 'Georgia';
   const ROBOTO =
     'https://fonts.gstatic.com/s/roboto/v30/KFOmCnqEu92Fr1Mu4mxK.woff2';
@@ -98,7 +99,7 @@
     const style = addStyle(`
       @font-face {
         font-family: "${family}";
-        src: local("${BLOCKED_FONT}"), local("Arial"), url("${ROBOTO}") format("woff2");
+        src: local("${BLOCKED_FONT}"), local("${SECOND_BLOCKED_FONT}"), url("${ROBOTO}") format("woff2");
         unicode-range: U+1F300-1F5FF;
       }
     `);
@@ -160,7 +161,7 @@
       pass: outcome === 'rejected' && face.unicodeRange.toUpperCase() === 'U+4E00-9FFF',
       outcome,
       unicodeRange: face.unicodeRange,
-      status: face.status,
+      fontFaceStatus: face.status,
     };
   });
 
