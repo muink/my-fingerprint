@@ -942,7 +942,13 @@
       'text/html'
     );
     const element = parsed.querySelector('font');
-    const detached = checkLegacyFontFace(element);
+    const declaration = element?.getAttribute('face') ?? '';
+    const detached = {
+      pass: !!declaration &&
+        !declaration.toLowerCase().includes(PROBE.toLowerCase()) &&
+        declaration.toLowerCase().includes('monospace'),
+      declaration,
+    };
     root.appendChild(element);
     const inserted = checkLegacyFontFace(element);
     return {
