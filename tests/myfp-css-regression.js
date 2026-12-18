@@ -959,6 +959,22 @@
     return checkLegacyFontFace(element);
   });
 
+  await test('O7 legacy font face restores a Web Font declared after first use', () => {
+    const family = `__myfp_legacy_webfont_${Date.now()}`;
+    const element = makeElement('font');
+    element.face = `"${family}", monospace`;
+    const before = element.getAttribute('face');
+
+    makeStyle(`@font-face { font-family: "${family}"; src: url(data:font/woff2;base64,d09GMgABAAAAAA==); }`);
+    const after = element.getAttribute('face');
+    return {
+      pass: !before.toLowerCase().includes(family.toLowerCase()) &&
+        after.toLowerCase().includes(family.toLowerCase()),
+      before,
+      after,
+    };
+  });
+
   // Allow pending mutation/load callbacks to settle before cleanup.
   await wait(50);
   const passed = results.filter(item => item.status === 'PASS').length;
