@@ -113,9 +113,9 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       return filterFrame(keyframes);
     };
 
-    const elementPrototype = win.Element?.prototype;
-    if (elementPrototype && typeof elementPrototype.animate === 'function') {
-      useProxy(elementPrototype, 'animate', {
+    const animationElementPrototype = win.Element?.prototype;
+    if (animationElementPrototype && typeof animationElementPrototype.animate === 'function') {
+      useProxy(animationElementPrototype, 'animate', {
         apply(target, thisArg, args) {
           args[0] = filterAnimationKeyframes(args[0]);
           return Reflect.apply(target, thisArg, args);
