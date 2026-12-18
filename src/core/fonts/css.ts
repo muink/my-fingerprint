@@ -350,8 +350,31 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
 
     let scanShadowRoots: ((node: Node) => void) | undefined;
 
+    const filterInlineStyleTree = (node: Node | null) => {
+      if (!node || typeof node !== 'object') return;
+
+      if (node.nodeType === 1) {
+        const element = node as Element;
+        if (element.hasAttribute('style')) filterElementStyle(element, true);
+        if (element.localName === 'template') {
+          filterInlineStyleTree((element as HTMLTemplateElement).content);
+        }
+      }
+
+      const root = node as ParentNode;
+      if (typeof root.querySelectorAll !== 'function') return;
+
+      for (const element of Array.from(root.querySelectorAll('[style]'))) {
+        filterElementStyle(element, true);
+      }
+      for (const template of Array.from(root.querySelectorAll('template'))) {
+        filterInlineStyleTree((template as HTMLTemplateElement).content);
+      }
+    };
+
     const filterStyleTree = (node: Node | null) => {
       if (!node) return;
+      filterInlineStyleTree(node);
 
       if (node.nodeType === 1) {
         const element = node as Element;
@@ -684,6 +707,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       for (const mutation of mutations) {
         if (mutation.type === 'childList') {
           for (const node of Array.from(mutation.addedNodes)) {
+            filterInlineStyleTree(node);
             processStyleSources(node);
             scanShadowRoots?.(node);
           }
@@ -718,6 +742,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       observedShadowRoots.add(root);
 
       processStyleSources(root);
+      filterInlineStyleTree(root);
 
       const observer = new win.MutationObserver(handleStyleMutations);
       observer.observe(root, styleMutationObserverOptions);
@@ -880,12 +905,14 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       }
     }, true);
 
-    function filterElementStyle(element: Element): void {
+    function filterElementStyle(element: Element, preserveOriginal = false): void {
       const style = (element as any).style as CSSStyleDeclaration | undefined;
       if (style) {
         const target = unwrapStyle(style);
         const current = target.getPropertyValue('font-family');
-        if (current) rememberFontStyle(target, current);
+        if (current && (!preserveOriginal || !originalFontFamilies.has(target))) {
+          rememberFontStyle(target, current);
+        }
         filterStyleDeclaration(target);
       }
     }
@@ -994,6 +1021,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     const setHTMLUnsafeHandler = {
       apply(target: Function, thisArg: Element | ShadowRoot, args: any[]) {
         const result = Reflect.apply(target, thisArg, args);
+        filterStyleTree(thisArg as Node);
         processStyleSources(thisArg as Node);
         scanShadowRoots?.(thisArg as Node);
         return result;
@@ -1030,6 +1058,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       apply(target: Function, thisArg: Node, args: any[]) {
         const styles = collectStyleElements(args[0]);
         const links = collectStyleLinks(args[0]);
+        filterInlineStyleTree(args[0] as Node);
         // Attach before native insertion starts the stylesheet fetch.
         for (const link of links) observeStyleLink(link);
         const result = Reflect.apply(target, thisArg, args);
@@ -1048,6 +1077,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       apply(target: Function, thisArg: Node, args: any[]) {
         const styles = args.flatMap((value) => collectStyleElements(value));
         const links = args.flatMap((value) => collectStyleLinks(value));
+        for (const value of args) filterInlineStyleTree(value as Node);
         // Register link listeners before append()/prepend()/replaceChildren() starts fetching.
         for (const link of links) observeStyleLink(link);
         const result = Reflect.apply(target, thisArg, args);
@@ -1098,13 +1128,47 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       'insertAdjacentHTML', 'insertAdjacentText',
     ], adjacentContentHandler);
 
+    if (typeof (win.Range.prototype as any).createContextualFragment === 'function') {
+      useProxy(win.Range.prototype, 'createContextualFragment', {
+        apply(target, thisArg: Range, args) {
+          const fragment = Reflect.apply(target, thisArg, args) as DocumentFragment;
+          filterStyleTree(fragment);
+          return fragment;
+        }
+      });
+    }
+
     if (typeof (win.Range.prototype as any).insertNode === 'function') {
       useProxy(win.Range.prototype, 'insertNode', {
         apply(target: Function, thisArg: Range, args: any[]) {
           const styles = collectStyleElements(args[0]);
+          filterInlineStyleTree(args[0] as Node);
           const result = Reflect.apply(target, thisArg, args);
           filterStyleOwner(thisArg.commonAncestorContainer);
           for (const style of styles) filterStyleElement(style);
+          return result;
+        }
+      });
+    }
+
+    const domParserPrototype = (win as any).DOMParser?.prototype;
+    if (domParserPrototype) {
+      useProxy(domParserPrototype, 'parseFromString', {
+        apply(target, thisArg, args) {
+          const parsed = Reflect.apply(target, thisArg, args) as Document;
+          filterStyleTree(parsed);
+          return parsed;
+        }
+      });
+    }
+
+    const elementPrototype = win.Element.prototype;
+    if (Object.getOwnPropertyDescriptor(elementPrototype, 'outerHTML')?.set) {
+      useSetterProxy(elementPrototype, 'outerHTML', {
+        apply(target, thisArg: Element, args) {
+          const parent = thisArg.parentNode;
+          const result = Reflect.apply(target, thisArg, args);
+          filterStyleTree(parent);
           return result;
         }
       });
