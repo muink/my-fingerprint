@@ -1,7 +1,43 @@
 /**
+ * Remove CSS comments without touching comment-like text inside strings.
+ */
+export function stripCssComments(value: string): string {
+  let result = '';
+  let quote = '';
+  let escaped = false;
+
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i];
+
+    if (escaped) {
+      result += char;
+      escaped = false;
+    } else if (char === '\\') {
+      result += char;
+      escaped = true;
+    } else if (quote) {
+      result += char;
+      if (char === quote) quote = '';
+    } else if (char === '"' || char === "'") {
+      result += char;
+      quote = char;
+    } else if (char === '/' && value[i + 1] === '*') {
+      const end = value.indexOf('*/', i + 2);
+      if (end < 0) break;
+      i = end + 1;
+    } else {
+      result += char;
+    }
+  }
+
+  return result;
+}
+
+/**
  * Split a CSS comma-separated list without splitting inside strings or functions.
  */
 export function splitCssList(value: string): string[] {
+  value = stripCssComments(value);
   const parts: string[] = [];
   let start = 0;
   let quote = '';

@@ -27,3 +27,17 @@ test('preserves escaped quotes and commas in strings', () => {
 test('keeps a single item without manufacturing empty entries', () => {
   assert.deepEqual(splitCssList('local("A,B")'), ['local("A,B")']);
 });
+
+test('ignores commas and parentheses inside CSS comments', () => {
+  assert.deepEqual(
+    splitCssList('local("Blocked") /* comment, ) */, url(font.woff2), serif'),
+    ['local("Blocked")', 'url(font.woff2)', 'serif']
+  );
+});
+
+test('preserves comment-like text inside quoted strings', () => {
+  assert.deepEqual(
+    splitCssList('local("Font/*Name*/"), serif'),
+    ['local("Font/*Name*/")', 'serif']
+  );
+});

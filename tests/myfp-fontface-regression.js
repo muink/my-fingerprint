@@ -72,6 +72,13 @@
       source: `url("${dataUrl}")`,
       expected: 'loaded',
       reason: 'A non-local embedded font source must remain usable.'
+    },
+    {
+      id: 'FF7',
+      name: 'blocked local() with surrounding CSS comments',
+      source: `/* leading */ LOCAL/**/("${BLOCKED_FONT}") /* trailing */`,
+      expected: 'error',
+      reason: 'CSS comments must not bypass local() filtering.'
     }
   ];
 
