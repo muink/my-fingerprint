@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { filterLocalFontSources, splitCssList } from '../src/core/fonts/css-parser.ts';
+import { filterLocalFontSources, splitCssList } from '../../src/core/fonts/css-parser.ts';
 
 test('splits CSS lists at top-level commas only', () => {
   assert.deepEqual(
