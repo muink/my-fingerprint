@@ -66,13 +66,11 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
         // CSS variables are opaque here and may resolve to blocked system fonts.
         if (/^var\(/i.test(family)) return false;
 
-        const name = family
-          .replace(/^(['"])(.*)\1$/, '$2')
-          .trim()
-          .toLowerCase();
+        const quoted = /^(['"]).*\1$/.test(family);
+        const name = normalizeFamilyName(family);
 
         return (
-          genericFamilies.has(name) ||
+          (!quoted && genericFamilies.has(name)) ||
           allowSet.has(name) ||
           webFontFamilies.has(name)
         );

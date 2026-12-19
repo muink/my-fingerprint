@@ -146,6 +146,16 @@
     return checkFontValue(text.style, text);
   });
 
+  await test('A9 quoted generic family is treated as a named font', () => {
+    const el = makeElement();
+    el.style.fontFamily = '"ui-monospace", monospace';
+    const declaration = el.style.getPropertyValue('font-family');
+    return {
+      pass: declaration.toLowerCase() === 'monospace',
+      declaration,
+    };
+  });
+
   // B. CSSOM: CSSStyleRule, CSSGroupingRule and CSSStyleSheet mutation methods.
   await test('B1 CSSStyleSheet.insertRule', () => {
     const sheet = new CSSStyleSheet();
@@ -187,6 +197,16 @@
     const sheet = new CSSStyleSheet();
     await sheet.replace(CSS_RULE);
     return readRule(sheet.cssRules[0]);
+  });
+
+  await test('B7 CSSStyleRule rejects quoted generic family names', () => {
+    const sheet = new CSSStyleSheet();
+    sheet.insertRule('.myfp-quoted-generic { font-family: "ui-monospace", monospace; }', 0);
+    const declaration = sheet.cssRules[0].style.getPropertyValue('font-family');
+    return {
+      pass: declaration.toLowerCase() === 'monospace',
+      declaration,
+    };
   });
 
   // C. <style> content mutation and DOM insertion APIs.
