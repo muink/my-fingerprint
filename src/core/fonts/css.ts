@@ -12,10 +12,12 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
   const webFontFamilies = new Set<string>();
   const originalFontFamilies = new WeakMap<CSSStyleDeclaration, string>();
   const originalSvgFontFamilies = new WeakMap<Element, string>();
-  const trackedSvgFontElements = new Set<Element>();
+  const trackedSvgFontElements = new Set<WeakRef<Element>>();
+  const trackedSvgFontElementRefs = new WeakMap<Element, WeakRef<Element>>();
   const filteringSvgFontAttributes = new WeakSet<Element>();
   const originalHtmlFontFaces = new WeakMap<Element, string>();
-  const trackedHtmlFontElements = new Set<Element>();
+  const trackedHtmlFontElements = new Set<WeakRef<Element>>();
+  const trackedHtmlFontElementRefs = new WeakMap<Element, WeakRef<Element>>();
   const filteringHtmlFontAttributes = new WeakSet<Element>();
   const svgNamespace = 'http://www.w3.org/2000/svg';
   const htmlNamespace = 'http://www.w3.org/1999/xhtml';
@@ -23,6 +25,27 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
   const filteringFontStyles = new WeakSet<CSSStyleDeclaration>();
   let refreshingFontStyles = false;
   let rebuildWebFontRegistry = () => {};
+
+  const rememberTrackedElement = (
+    element: Element,
+    tracked: Set<WeakRef<Element>>,
+    references: WeakMap<Element, WeakRef<Element>>
+  ) => {
+    if (references.has(element)) return;
+    const reference = new WeakRef(element);
+    references.set(element, reference);
+    tracked.add(reference);
+  };
+
+  const forgetTrackedElement = (
+    element: Element,
+    tracked: Set<WeakRef<Element>>,
+    references: WeakMap<Element, WeakRef<Element>>
+  ) => {
+    const reference = references.get(element);
+    if (reference) tracked.delete(reference);
+    references.delete(element);
+  };
 
   const rememberFontStyle = (style: CSSStyleDeclaration, value: string) => {
     originalFontFamilies.set(style, value);
@@ -644,11 +667,11 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       if (element.namespaceURI !== svgNamespace) return;
       if (!element.hasAttribute('font-family')) {
         originalSvgFontFamilies.delete(element);
-        trackedSvgFontElements.delete(element);
+        forgetTrackedElement(element, trackedSvgFontElements, trackedSvgFontElementRefs);
         return;
       }
 
-      trackedSvgFontElements.add(element);
+      rememberTrackedElement(element, trackedSvgFontElements, trackedSvgFontElementRefs);
       const current = element.getAttribute('font-family') ?? '';
       if (!preserveOriginal || !originalSvgFontFamilies.has(element)) {
         originalSvgFontFamilies.set(element, current);
@@ -689,9 +712,11 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     };
 
     const refreshTrackedSvgFontFamilies = () => {
-      for (const element of Array.from(trackedSvgFontElements)) {
-        if (!element.isConnected) {
-          trackedSvgFontElements.delete(element);
+      for (const reference of Array.from(trackedSvgFontElements)) {
+        const element = reference.deref();
+        if (!element || !element.isConnected) {
+          trackedSvgFontElements.delete(reference);
+          if (element) trackedSvgFontElementRefs.delete(element);
           continue;
         }
         filterSvgFontFamily(element, true);
@@ -702,11 +727,11 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       if (element.namespaceURI !== htmlNamespace || element.localName !== 'font') return;
       if (!element.hasAttribute('face')) {
         originalHtmlFontFaces.delete(element);
-        trackedHtmlFontElements.delete(element);
+        forgetTrackedElement(element, trackedHtmlFontElements, trackedHtmlFontElementRefs);
         return;
       }
 
-      trackedHtmlFontElements.add(element);
+      rememberTrackedElement(element, trackedHtmlFontElements, trackedHtmlFontElementRefs);
       const current = element.getAttribute('face') ?? '';
       if (!preserveOriginal || !originalHtmlFontFaces.has(element)) {
         originalHtmlFontFaces.set(element, current);
@@ -746,9 +771,11 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     };
 
     const refreshTrackedHtmlFontFaces = () => {
-      for (const element of Array.from(trackedHtmlFontElements)) {
-        if (!element.isConnected) {
-          trackedHtmlFontElements.delete(element);
+      for (const reference of Array.from(trackedHtmlFontElements)) {
+        const element = reference.deref();
+        if (!element || !element.isConnected) {
+          trackedHtmlFontElements.delete(reference);
+          if (element) trackedHtmlFontElementRefs.delete(element);
           continue;
         }
         filterHtmlFontFace(element, true);
@@ -1138,6 +1165,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     };
 
     const observedShadowRoots = new Set<ShadowRoot>();
+    const shadowRootObservers = new WeakMap<ShadowRoot, MutationObserver>();
 
     const observeShadowRoot = (root: ShadowRoot) => {
       if (observedShadowRoots.has(root)) return;
@@ -1150,6 +1178,7 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
 
       const observer = new win.MutationObserver(handleStyleMutations);
       observer.observe(root, styleMutationObserverOptions);
+      shadowRootObservers.set(root, observer);
 
       scanShadowRoots?.(root);
     };
@@ -1203,6 +1232,8 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       for (const root of Array.from(observedShadowRoots)) {
         if (!root.host.isConnected) {
           observedShadowRoots.delete(root);
+          shadowRootObservers.get(root)?.disconnect();
+          shadowRootObservers.delete(root);
           continue;
         }
         collectSheets(root);
