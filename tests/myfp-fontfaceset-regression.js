@@ -323,6 +323,51 @@
   }
 
   // ============================================================
+  // FS8 — iterators remain live after creation
+  // ============================================================
+
+  try {
+    const iterator = fonts.values();
+    const lateFace = new FontFace(PREFIX + 'LateIterator', 'url("' + dataUrl + '")');
+    fonts.add(lateFace);
+    const seen = Array.from(iterator);
+
+    record('FS8', 'values() iterator remains live', {
+      includesFaceAddedAfterIteratorCreation: seen.includes(lateFace)
+    });
+
+    fonts.delete(lateFace);
+  } catch (error) {
+    record('FS8', 'values() iterator remains live', {
+      completedWithoutException: false
+    }, { error: String(error.stack || error) });
+  }
+
+  // ============================================================
+  // FS9 — add() returns the actual receiver
+  // ============================================================
+
+  try {
+    if (typeof FontFaceSet !== 'function') {
+      record('FS9', 'add() returns its receiver', {
+        constructorSupported: false
+      });
+    } else {
+      const otherSet = new FontFaceSet([]);
+      const face = new FontFace(PREFIX + 'OtherSet', 'url("' + dataUrl + '")');
+      const result = otherSet.add(face);
+      record('FS9', 'add() returns its receiver', {
+        constructorSupported: true,
+        addReturnsReceiver: result === otherSet
+      });
+      otherSet.delete(face);
+    }
+  } catch (error) {
+    record('FS9', 'add() returns its receiver', {
+      completedWithoutException: false
+    }, { error: String(error.stack || error) });
+  }
+  // ============================================================
   // Summary
   // ============================================================
 

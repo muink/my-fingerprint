@@ -60,7 +60,7 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
     apply(target, thisArg, args) {
       if (key === 'add') {
         Reflect.apply(target, thisArg, args);
-        return fonts;
+        return thisArg;
       }
 
       if (key === 'delete') {
@@ -108,20 +108,7 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
 
   // Resolve each method's actual owner because Firefox may expose setlike methods
   // on a different prototype (or directly on the FontFaceSet instance).
-  const makeIterator = (items: any[]) => {
-    let index = 0;
-    return {
-      next() {
-        return index < items.length
-          ? { value: items[index++], done: false as const }
-          : { value: undefined, done: true as const };
-      },
-      [Symbol.iterator]() {
-        return this;
-      },
-    };
-  };
-
+  // Wrap the native iterator so iteration stays live while hiding placeholders.
   for (const key of [Symbol.iterator, 'entries', 'keys', 'values'] as const) {
     let owner: any = fonts;
     while (owner && !Object.prototype.hasOwnProperty.call(owner, key)) {
@@ -134,16 +121,22 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
     Object.defineProperty(owner, key, {
       ...descriptor,
       value: newProxy(descriptor.value, {
-        apply(_target, thisArg) {
-          const items: any[] = [];
-          Reflect.apply(nativeForEach, thisArg, [
-            (face: FontFace) => {
-              if (!hiddenFaces.has(face)) {
-                items.push(key === 'entries' ? [face, face] : face);
+        apply(target, thisArg) {
+          const iterator = Reflect.apply(target, thisArg, []);
+          return {
+            next() {
+              while (true) {
+                const result = iterator.next();
+                if (result.done) return result;
+
+                const face = key === 'entries' ? result.value[0] : result.value;
+                if (!hiddenFaces.has(face)) return result;
               }
-            }
-          ]);
-          return makeIterator(items);
+            },
+            [Symbol.iterator]() {
+              return this;
+            },
+          };
         },
       }),
     });
