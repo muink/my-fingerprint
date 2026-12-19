@@ -122,7 +122,7 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
       ...descriptor,
       value: newProxy(descriptor.value, {
         apply(target, thisArg) {
-          const iterator = Reflect.apply(target, thisArg, []);
+          const iterator = Reflect.apply(target, thisArg, []) as Iterator<any>;
           return {
             next() {
               while (true) {
