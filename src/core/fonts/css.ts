@@ -1,5 +1,5 @@
 import { notify } from '../utils';
-import { splitCssList } from './css-parser';
+import { splitCssList, stripCssComments } from './css-parser';
 
 import type { FingerprintContext } from '../core';
 
@@ -80,6 +80,187 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
       if (result !== value) notify('strong.fonts');
       return result;
     }
+
+    // CSSOM may normalize quoted family names after parsing. Filter raw declarations
+    // before CSSStyleRule insertion so quoted generic names retain their meaning.
+    const filterDeclarationBlock = (block: string): string => {
+      const filterDeclaration = (declaration: string) => {
+        let quote = '';
+        let escaped = false;
+        let comment = false;
+        let colon = -1;
+
+        for (let i = 0; i < declaration.length; i++) {
+          const char = declaration[i];
+          if (comment) {
+            if (char === '*' && declaration[i + 1] === '/') {
+              comment = false;
+              i++;
+            }
+          } else if (escaped) {
+            escaped = false;
+          } else if (char === '\\') {
+            escaped = true;
+          } else if (quote) {
+            if (char === quote) quote = '';
+          } else if (char === '/' && declaration[i + 1] === '*') {
+            comment = true;
+            i++;
+          } else if (char === '"' || char === "'") {
+            quote = char;
+          } else if (char === ':') {
+            colon = i;
+            break;
+          }
+        }
+
+        if (
+          colon < 0 ||
+          stripCssComments(declaration.slice(0, colon)).trim().toLowerCase() !== 'font-family'
+        ) {
+          return declaration;
+        }
+
+        const rawValue = declaration.slice(colon + 1);
+        const important = /(\s*!important\s*)$/i.exec(rawValue);
+        const value = important ? rawValue.slice(0, important.index) : rawValue;
+        return declaration.slice(0, colon + 1) +
+          filterFontFamilies(value) +
+          (important?.[0] ?? '');
+      };
+
+      let output = '';
+      let start = 0;
+      let quote = '';
+      let escaped = false;
+      let comment = false;
+      let parentheses = 0;
+      let brackets = 0;
+      let braces = 0;
+
+      for (let i = 0; i < block.length; i++) {
+        const char = block[i];
+        if (comment) {
+          if (char === '*' && block[i + 1] === '/') {
+            comment = false;
+            i++;
+          }
+        } else if (escaped) {
+          escaped = false;
+        } else if (char === '\\') {
+          escaped = true;
+        } else if (quote) {
+          if (char === quote) quote = '';
+        } else if (char === '/' && block[i + 1] === '*') {
+          comment = true;
+          i++;
+        } else if (char === '"' || char === "'") {
+          quote = char;
+        } else if (char === '(') {
+          parentheses++;
+        } else if (char === ')') {
+          parentheses = Math.max(0, parentheses - 1);
+        } else if (char === '[') {
+          brackets++;
+        } else if (char === ']') {
+          brackets = Math.max(0, brackets - 1);
+        } else if (char === '{') {
+          braces++;
+        } else if (char === '}') {
+          braces = Math.max(0, braces - 1);
+        } else if (char === ';' && parentheses === 0 && brackets === 0 && braces === 0) {
+          output += filterDeclaration(block.slice(start, i)) + ';';
+          start = i + 1;
+        }
+      }
+
+      return output + filterDeclaration(block.slice(start));
+    };
+
+    const filterStyleRuleText = (ruleText: string): string => {
+      let opening = -1;
+      let quote = '';
+      let escaped = false;
+      let comment = false;
+      let parentheses = 0;
+      let brackets = 0;
+
+      for (let i = 0; i < ruleText.length; i++) {
+        const char = ruleText[i];
+        if (comment) {
+          if (char === '*' && ruleText[i + 1] === '/') {
+            comment = false;
+            i++;
+          }
+        } else if (escaped) {
+          escaped = false;
+        } else if (char === '\\') {
+          escaped = true;
+        } else if (quote) {
+          if (char === quote) quote = '';
+        } else if (char === '/' && ruleText[i + 1] === '*') {
+          comment = true;
+          i++;
+        } else if (char === '"' || char === "'") {
+          quote = char;
+        } else if (char === '(') {
+          parentheses++;
+        } else if (char === ')') {
+          parentheses = Math.max(0, parentheses - 1);
+        } else if (char === '[') {
+          brackets++;
+        } else if (char === ']') {
+          brackets = Math.max(0, brackets - 1);
+        } else if (char === '{' && parentheses === 0 && brackets === 0) {
+          opening = i;
+          break;
+        }
+      }
+
+      if (opening < 0 || ruleText.slice(0, opening).trimStart().startsWith('@')) {
+        return ruleText;
+      }
+
+      let closing = -1;
+      let depth = 1;
+      quote = '';
+      escaped = false;
+      comment = false;
+
+      for (let i = opening + 1; i < ruleText.length; i++) {
+        const char = ruleText[i];
+        if (comment) {
+          if (char === '*' && ruleText[i + 1] === '/') {
+            comment = false;
+            i++;
+          }
+        } else if (escaped) {
+          escaped = false;
+        } else if (char === '\\') {
+          escaped = true;
+        } else if (quote) {
+          if (char === quote) quote = '';
+        } else if (char === '/' && ruleText[i + 1] === '*') {
+          comment = true;
+          i++;
+        } else if (char === '"' || char === "'") {
+          quote = char;
+        } else if (char === '{') {
+          depth++;
+        } else if (char === '}') {
+          depth--;
+          if (depth === 0) {
+            closing = i;
+            break;
+          }
+        }
+      }
+
+      if (closing < 0) return ruleText;
+      return ruleText.slice(0, opening + 1) +
+        filterDeclarationBlock(ruleText.slice(opening + 1, closing)) +
+        ruleText.slice(closing);
+    };
 
     const filterFontShorthand = (value: string) => {
       animationFontStyle.removeProperty('font');
@@ -248,11 +429,14 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
         },
 
         set(target, property, value) {
+          // Preserve quotes until filtering; native CSSOM setters may normalize them.
+          if (property === 'fontFamily' && typeof value === 'string') {
+            if (!filteringFontStyles.has(target)) rememberFontStyle(target, value);
+            return Reflect.set(target, property, filterFontFamilies(value), target);
+          }
+
           const result = Reflect.set(target, property, value, target);
-          if (
-            result &&
-            (property === 'fontFamily' || property === 'font' || property === 'cssText')
-          ) {
+          if (result && (property === 'font' || property === 'cssText')) {
             const current = target.fontFamily;
             if (current) {
               rememberFontStyle(target, current);
@@ -1144,6 +1328,9 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
     // CSSStyleSheet and CSSGroupingRule parse declarations without calling setProperty().
     const insertRuleHandler = {
       apply(target: Function, thisArg: any, args: any[]) {
+        if (typeof args[0] === 'string') {
+          args[0] = filterStyleRuleText(args[0]);
+        }
         const index = Reflect.apply(target, thisArg, args) as number;
         if (replacingFontFaceRule) return index;
 

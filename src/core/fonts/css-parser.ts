@@ -68,3 +68,21 @@ export function splitCssList(value: string): string[] {
   parts.push(value.slice(start).trim());
   return parts;
 }
+
+/**
+ * Keep only allowlisted local() font sources while preserving URL and other sources.
+ */
+export function filterLocalFontSources(source: string, allowSet: ReadonlySet<string>): string {
+  const normalized = stripCssComments(source);
+  if (!/local\(/i.test(normalized)) return source;
+
+  const kept = splitCssList(normalized).filter((part) => {
+    if (!/^local\(/i.test(part)) return true;
+
+    const match = /^local\(\s*(['"]?)(.+?)\1\s*\)$/i.exec(part);
+    if (!match) return false;
+    return allowSet.has(match[2].trim().toLowerCase());
+  });
+
+  return kept.length > 0 ? kept.join(', ') : 'local("")';
+}

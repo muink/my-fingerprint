@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { splitCssList } from '../src/core/fonts/css-parser.ts';
+import { filterLocalFontSources, splitCssList } from '../src/core/fonts/css-parser.ts';
 
 test('splits CSS lists at top-level commas only', () => {
   assert.deepEqual(
@@ -39,5 +39,40 @@ test('preserves comment-like text inside quoted strings', () => {
   assert.deepEqual(
     splitCssList('local("Font/*Name*/"), serif'),
     ['local("Font/*Name*/")', 'serif']
+  );
+});
+
+
+test('preserves allowlisted local() font sources', () => {
+  assert.equal(
+    filterLocalFontSources('local("Allowed Font")', new Set(['allowed font'])),
+    'local("Allowed Font")'
+  );
+});
+
+test('blocks disallowed local() font sources', () => {
+  assert.equal(
+    filterLocalFontSources('local("Blocked Font")', new Set(['allowed font'])),
+    'local("")'
+  );
+});
+
+test('handles leading whitespace and case-insensitive LOCAL()', () => {
+  const allowSet = new Set(['allowed font']);
+  assert.equal(filterLocalFontSources('   local("Blocked Font")', allowSet), 'local("")');
+  assert.equal(filterLocalFontSources('LOCAL("Blocked Font")', allowSet), 'local("")');
+});
+
+test('removes comments around and inside local() syntax', () => {
+  assert.equal(
+    filterLocalFontSources('/* leading */ LOCAL/**/("Blocked Font") /* trailing */', new Set()),
+    'local("")'
+  );
+});
+
+test('preserves URL sources while removing blocked local() sources', () => {
+  assert.equal(
+    filterLocalFontSources('url("font.woff2"), local("Blocked Font")', new Set()),
+    'url("font.woff2")'
   );
 });
