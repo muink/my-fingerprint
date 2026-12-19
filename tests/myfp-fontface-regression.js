@@ -14,8 +14,9 @@
  *   2. Confirm the extension's font hook is active (coreHooked === true).
  *   3. Run myfp-font-environment-setup.js on this origin first, with font protection disabled.
  *
- * This script intentionally does NOT test document.fonts / FontFaceSet APIs.
- * Those belong in a separate test script.
+ * FontFace.load() only triggers URL-backed font loading; it cannot verify local()
+ * source filtering. Local-source parsing/filtering is covered by css-parser.test.mjs.
+ * This browser script checks URL/Data URL loading compatibility only.
  */
 (async () => {
   'use strict';
@@ -33,52 +34,17 @@
   const cases = [
     {
       id: 'FF1',
-      name: `allowed local() — ${ALLOWED_FONT}`,
-      source: `local("${ALLOWED_FONT}")`,
+      name: 'valid Data URL remains loadable with a local() source in the list',
+      source: `url("${dataUrl}"), local("${BLOCKED_FONT}")`,
       expected: 'loaded',
-      reason: 'Allowlisted local font must remain usable.'
+      reason: 'A URL-backed source must remain usable in a mixed source list.'
     },
     {
       id: 'FF2',
-      name: `blocked local() — ${BLOCKED_FONT}`,
-      source: `local("${BLOCKED_FONT}")`,
-      expected: 'error',
-      reason: 'Non-allowlisted local font must be replaced/blocked.'
-    },
-    {
-      id: 'FF3',
-      name: 'leading whitespace before local()',
-      source: `   local("${BLOCKED_FONT}")`,
-      expected: 'error',
-      reason: 'Whitespace must not bypass local() filtering.'
-    },
-    {
-      id: 'FF4',
-      name: 'uppercase LOCAL()',
-      source: `LOCAL("${BLOCKED_FONT}")`,
-      expected: 'error',
-      reason: 'Function-name casing must not bypass filtering.'
-    },
-    {
-      id: 'FF5',
-      name: 'valid Data URL followed by blocked local()',
-      source: `url("${dataUrl}"), local("${BLOCKED_FONT}")`,
-      expected: 'loaded',
-      reason: 'Filtering the blocked local source must preserve the valid embedded source.'
-    },
-    {
-      id: 'FF6',
       name: 'valid Data URL only',
       source: `url("${dataUrl}")`,
       expected: 'loaded',
       reason: 'A non-local embedded font source must remain usable.'
-    },
-    {
-      id: 'FF7',
-      name: 'blocked local() with surrounding CSS comments',
-      source: `/* leading */ LOCAL/**/("${BLOCKED_FONT}") /* trailing */`,
-      expected: 'error',
-      reason: 'CSS comments must not bypass local() filtering.'
     }
   ];
 
