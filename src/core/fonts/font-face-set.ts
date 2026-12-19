@@ -108,7 +108,7 @@ export function installFontFaceSet(ctx: FingerprintContext, blocklist: string[])
 
   // Resolve each method's actual owner because Firefox may expose setlike methods
   // on a different prototype (or directly on the FontFaceSet instance).
-  // Wrap the native iterator so iteration stays live while hiding placeholders.
+  // Preserve native iterator semantics while hiding internal placeholders.
   for (const key of [Symbol.iterator, 'entries', 'keys', 'values'] as const) {
     let owner: any = fonts;
     while (owner && !Object.prototype.hasOwnProperty.call(owner, key)) {
