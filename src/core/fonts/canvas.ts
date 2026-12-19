@@ -7,7 +7,7 @@ import type { FingerprintContext } from '../core';
  * Filter Canvas 2D and OffscreenCanvas font assignments while preserving the page-visible value.
  * The original string is stored per context so reads do not reveal the sanitized fallback.
  */
-export function installFontCanvas(ctx: FingerprintContext, allowSet: Set<string>, webFontFamilies = new Set<string>()) {
+export function installFontCanvas(ctx: FingerprintContext, allowSet: Set<string>, webFontFamilies = new Set<string>(), familyMappings: GenericFontMappings = {}) {
   const { win, worker, useSetterProxy, useGetterProxy } = ctx;
   /* Canvas 2d */
   if (worker || win) {
@@ -58,9 +58,12 @@ export function installFontCanvas(ctx: FingerprintContext, allowSet: Set<string>
             if (fs.length === 0) {
               fs.push({ name: 'sans-serif', quoted: false });
             }
-            args[0] = `${prefix} ${fs.map(({ name, quoted }) =>
-              !quoted && genericFamilies.has(name.toLowerCase()) ? name : `"${name}"`
-            ).join(',')}`;
+            args[0] = `${prefix} ${fs.map(({ name, quoted }) => {
+              const mapped = !quoted ? familyMappings[name.toLowerCase() as keyof GenericFontMappings] : undefined;
+              return mapped && allowSet.has(mapped.toLowerCase())
+                ? `"${mapped}"`
+                : !quoted && genericFamilies.has(name.toLowerCase()) ? name : `"${name}"`;
+            }).join(',')}`;
             (thisArg as any)[fontSymbol] = font;
           }
           return setter.call(thisArg, args[0])

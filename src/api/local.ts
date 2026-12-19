@@ -19,6 +19,7 @@ export type FontPreset = {
   key: string
   title: I18nString
   fonts: string[]
+  genericFamilies?: GenericFontMappings
 }
 
 export const LocalApi = {

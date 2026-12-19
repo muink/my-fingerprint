@@ -6,6 +6,8 @@ type LocalStorage = {
 
 type LogLevelString = "DEBUG" | "INFO" | "WARN" | "ERROR" | "NONE";
 
+type GenericFontMappings = Partial<Record<'system-ui' | 'ui-sans-serif', string>>
+
 type LocalStorageConfig = {
   enable: boolean
   // 种子
@@ -27,6 +29,7 @@ type LocalStorageConfig = {
     fonts: {
       supported: string[]
       allowlist: string[]
+      genericFamilies?: GenericFontMappings
     }
   }
   // 输入

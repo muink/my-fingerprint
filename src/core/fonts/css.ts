@@ -7,7 +7,7 @@ import type { FingerprintContext } from '../core';
  * Filter system-font family names at CSS declaration, CSSOM and DOM insertion boundaries.
  * Stylesheet traversal also covers linked sheets, constructed sheets and open ShadowRoots.
  */
-export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): Set<string> {
+export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>, familyMappings: GenericFontMappings = {}): Set<string> {
   const { win, newProxy, useProxy, useSetterProxy, useGetterProxy } = ctx;
   const webFontFamilies = new Set<string>();
   const originalFontFamilies = new WeakMap<CSSStyleDeclaration, string>();
@@ -66,16 +66,14 @@ export function installFontCss(ctx: FingerprintContext, allowSet: Set<string>): 
         // CSS variables are opaque here and may resolve to blocked system fonts.
         if (/^var\(/i.test(family)) return false;
 
-        const name = family
-          .replace(/^(['"])(.*)\1$/, '$2')
-          .trim()
-          .toLowerCase();
+        const name = normalizeFamilyName(family);
+        return genericFamilies.has(name) || allowSet.has(name) || webFontFamilies.has(name);
+      }).map((family) => {
+        if (/^(['"]).*\1$/.test(family.trim())) return family;
 
-        return (
-          genericFamilies.has(name) ||
-          allowSet.has(name) ||
-          webFontFamilies.has(name)
-        );
+        const name = normalizeFamilyName(family);
+        const mapped = familyMappings[name as keyof GenericFontMappings];
+        return mapped && allowSet.has(mapped.toLowerCase()) ? `"${mapped}"` : family;
       });
 
       const result = filtered.length > 0 ? filtered.join(', ') : 'sans-serif';

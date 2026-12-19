@@ -253,7 +253,11 @@
         "細明體",
         "ＭＳ ゴシック",
         "ＭＳ Ｐゴシック"
-      ]
+      ],
+      "genericFamilies": {
+        "system-ui": "Segoe UI",
+        "ui-sans-serif": "Segoe UI"
+      }
     },
     {
       "key": "MacOS 15",
@@ -892,7 +896,11 @@
         "Marion",
         "OPTIMA",
         "Party LET"
-      ]
+      ],
+      "genericFamilies": {
+        "system-ui": "Helvetica Neue",
+        "ui-sans-serif": "Helvetica Neue"
+      }
     },
     {
       "key": "Ubuntu 24",
@@ -1016,7 +1024,11 @@
         "ＭＳ 明朝",
         "ＭＳ Ｐゴシック",
         "ＭＳ Ｐ明朝"
-      ]
+      ],
+      "genericFamilies": {
+        "system-ui": "Ubuntu",
+        "ui-sans-serif": "Ubuntu"
+      }
     }
   ],
   "all": [

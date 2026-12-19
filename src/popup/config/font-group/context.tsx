@@ -104,6 +104,7 @@ export const {
     if (!action || !fontsSet) return;
     const list = await filterSupportedFonts(fontsSet.default)
     action.allowlist = list
+    delete action.genericFamilies
     saveConfig()
   }
 
@@ -116,9 +117,11 @@ export const {
 
   const applyFontPreset = (key: string) => {
     if (!action || !fontsSet?.presets) return;
+    const preset = fontsSet.presets.find((item) => item.key === key);
     const list = resolveFontPreset(key, fontsSet.presets);
     if (!list.length) return;
     action.allowlist = list;
+    action.genericFamilies = preset?.genericFamilies;
     saveConfig();
   }
 

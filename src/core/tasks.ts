@@ -840,10 +840,11 @@ export const hookTasks: HookTask[] = [
       const blocklist = action.supported.filter(v => !allowSet.has(v.toLowerCase()));
 
       // Keep each font-detection surface isolated so browser-specific fixes remain testable.
-      const webFontFamilies = installFontCss(ctx, allowSet);
+      const familyMappings = action.genericFamilies ?? {};
+      const webFontFamilies = installFontCss(ctx, allowSet, familyMappings);
       installFontFaceSet(ctx, blocklist);
       installFontFace(ctx, allowSet);
-      installFontCanvas(ctx, allowSet, webFontFamilies);
+      installFontCanvas(ctx, allowSet, webFontFamilies, familyMappings);
     }
   },
 
